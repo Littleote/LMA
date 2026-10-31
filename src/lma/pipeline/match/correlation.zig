@@ -59,14 +59,40 @@ fn correlation(
     }
 }
 
-/// Computes the cross-correlation for all pairs within the given time span.
-/// The results are then transformed using the log-likelihood function.
+test "autocorrelation" {
+    var signal: [16]Signal = getSignals(16, &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 });
+    var weights: [16]Float = @splat(1);
+    var corr_buffer: [5]Float = @splat(std.math.nan(Float));
+
+    correlation(&signal, &weights, &signal, &weights, .fromPower(0), &corr_buffer);
+    try std.testing.expect(corr_buffer[corr_buffer.len >> 1] == 16.0);
+    corr_buffer[corr_buffer.len >> 1] = 0;
+    try std.testing.expect(std.mem.allEqual(Float, &corr_buffer, 0));
+}
+
+test correlation {
+    const length = 20;
+    const signal_x: [length]Signal = getSignals(4, &.{ 6, 7, 11, 15, 23, 33, 37, 43, 46, 51, 59, 66, 75, 84, 86, 93, 101, 109, 118, 120 });
+    const weights_x: [length]Float = .{ 10, 10, 1, 5, 8, 4, 3, 8, 3, 1, 1, 5, 6, 6, 7, 9, 5, 2, 5, 10 };
+    const signal_y: [length]Signal = getSignals(4, &.{ 6, 16, 25, 35, 40, 44, 45, 49, 55, 56, 59, 63, 72, 74, 78, 82, 86, 94, 95, 97 });
+    const weights_y: [length]Float = .{ 9, 2, 2, 8, 10, 10, 4, 7, 8, 3, 1, 4, 6, 10, 5, 5, 7, 5, 5, 4 };
+    var corr: [21]Float = @splat(std.math.nan(Float));
+    const expected: [21]Float = .{ 69, 79, 98, 100, 86, 5, 48, 81, 167, 135, 140, 162, 91, 139, 63, 9, 89, 119, 107, 45, 82 };
+
+    correlation(&signal_x, &weights_x, &signal_y, &weights_y, .fromPower(0), &corr);
+
+    try std.testing.expectEqualSlices(Float, &expected, &corr);
+}
+
+const correlation_deviation = 0.7412898443291327;
+
+/// Computes the normalized cross-correlation for all pairs within the given time span.
 ///
 /// The values of `{start: k, size: l} = pairs[i, j]` indicate the index in `out[k..l]` where to store the result.
 /// The size of `aux_buffer` should be at least as big as the cross-correlation with the most lag values.
 /// * If the indices for the lower triangle of `pairs` have a size of zero, the cross-correlation for that pair is not computed.
 /// * If the indices for the upper triangle of `pairs` have a non-zero size, the cross-correlation is copied and reversed from the lower triangle.
-fn pairLikelihood(
+fn pairsCorrelations(
     signals: []const []const Signal,
     weights: []const []const Float,
     span: TimeSpan,
@@ -102,33 +128,6 @@ fn pairLikelihood(
             }
         }
     }
-
-    lma.grid.apply(Float).loglikelihoodApprox(out, 0.7412898443291327);
-}
-
-test "autocorrelation" {
-    var signal: [16]Signal = getSignals(16, &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 });
-    var weights: [16]Float = @splat(1);
-    var corr_buffer: [5]Float = @splat(std.math.nan(Float));
-
-    correlation(&signal, &weights, &signal, &weights, .fromPower(0), &corr_buffer);
-    try std.testing.expect(corr_buffer[corr_buffer.len >> 1] == 16.0);
-    corr_buffer[corr_buffer.len >> 1] = 0;
-    try std.testing.expect(std.mem.allEqual(Float, &corr_buffer, 0));
-}
-
-test correlation {
-    const length = 20;
-    const signal_x: [length]Signal = getSignals(4, &.{ 6, 7, 11, 15, 23, 33, 37, 43, 46, 51, 59, 66, 75, 84, 86, 93, 101, 109, 118, 120 });
-    const weights_x: [length]Float = .{ 10, 10, 1, 5, 8, 4, 3, 8, 3, 1, 1, 5, 6, 6, 7, 9, 5, 2, 5, 10 };
-    const signal_y: [length]Signal = getSignals(4, &.{ 6, 16, 25, 35, 40, 44, 45, 49, 55, 56, 59, 63, 72, 74, 78, 82, 86, 94, 95, 97 });
-    const weights_y: [length]Float = .{ 9, 2, 2, 8, 10, 10, 4, 7, 8, 3, 1, 4, 6, 10, 5, 5, 7, 5, 5, 4 };
-    var corr: [21]Float = @splat(std.math.nan(Float));
-    const expected: [21]Float = .{ 69, 79, 98, 100, 86, 5, 48, 81, 167, 135, 140, 162, 91, 139, 63, 9, 89, 119, 107, 45, 82 };
-
-    correlation(&signal_x, &weights_x, &signal_y, &weights_y, .fromPower(0), &corr);
-
-    try std.testing.expectEqualSlices(Float, &expected, &corr);
 }
 
 /// For each signal `s_0`, find the set of signals `S = {s_1, ..., s_n}` that could belong to the same emission.
@@ -170,6 +169,9 @@ pub fn process(
 
     // Correlation information
     var update_time: Nano = std.sort.min(u32, nanos, {}, std.sort.asc(u32)) orelse unreachable;
+    if (info.dual_correlation) |dual| {
+        pairsCorrelations(signals, weights, .init(0, std.math.maxInt(u32)), info.step, info.pair_slice, dual, info.aux_buffer);
+    }
     update_time = info.update(signals, weights, update_time);
 
     while (true) {
@@ -346,6 +348,7 @@ test process {
         .shape = .init(entries, entries),
         .time_matrix = &time_matrix,
         .pair_slice = &@as([entries * entries]SubSlice, @splat(.init(0, 0))),
+        .dual_correlation = null,
         .loglikelihood = &.{},
         .aux_buffer = &.{},
         .refresh_rate = unlimited,
@@ -459,6 +462,8 @@ pub const Info = struct {
     pair_slice: []const SubSlice,
     /// The values of loglikelihood between the different stations and lags indexed using `pair_slice`.
     loglikelihood: []Float,
+    /// The values of the untransformed second optional larger correlation between the different stations and lags indexed using `pair_slice`.
+    dual_correlation: ?[]Float,
     /// Auxiliary buffer for processing the correlation.
     ///
     /// The buffer should be at least as big as the cross-correlation with the most lag values.
@@ -483,7 +488,13 @@ pub const Info = struct {
 
     /// Update cross-correlation values to the window obtained from `time` and returning the next time it need to be updated.
     pub fn update(self: *const Info, signals: []const []const Signal, weights: []const []const Float, time: Nano) Nano {
-        pairLikelihood(signals, weights, self.endpoints(time), self.step, self.pair_slice, self.loglikelihood, self.aux_buffer);
+        pairsCorrelations(signals, weights, self.endpoints(time), self.step, self.pair_slice, self.loglikelihood, self.aux_buffer);
+        var deviation: Float = correlation_deviation;
+        if (self.dual_correlation) |dual| {
+            lma.grid.apply(Float).elementWiseOp(self.loglikelihood, .add, dual);
+            deviation *= comptime @sqrt(2);
+        }
+        lma.grid.apply(Float).loglikelihoodApprox(self.loglikelihood, deviation);
         return time +| self.refresh_rate;
     }
 };

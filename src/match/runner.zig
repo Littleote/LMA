@@ -150,6 +150,8 @@ pub fn runChunk(
     var aux_correlation_buffer: [root.correlation_size(root.max_distance, step)]Float = undefined;
     var pair_slices_buffer: [matrix_size]lma.index.SubSlice = @splat(.init(0, 0));
     const pair_slices: []lma.index.SubSlice = pair_slices_buffer[0..shape.size];
+    const dual_correlation_buffer = try gpa.alloc(Float, correlation_buffer_size);
+    defer gpa.free(dual_correlation_buffer);
     const loglikelihood_buffer = try gpa.alloc(Float, correlation_buffer_size);
     defer gpa.free(loglikelihood_buffer);
 
@@ -213,12 +215,13 @@ pub fn runChunk(
     var match_info: match.correlation.Info = .{
         .step = step,
         .shape = shape,
-        .pair_slice = pair_slices,
         .time_matrix = time_matrix,
+        .pair_slice = pair_slices,
         .loglikelihood = loglikelihood_buffer,
+        .dual_correlation = if (config.correlation.window.len > 1) dual_correlation_buffer else null,
         .aux_buffer = &aux_correlation_buffer,
-        .window_size = lma.nano.toNano(@min(1, 2 * config.correlation.window)),
-        .refresh_rate = lma.nano.toNano(config.correlation.window),
+        .window_size = lma.nano.toNano(@min(1, 2 * config.correlation.window[0])),
+        .refresh_rate = lma.nano.toNano(config.correlation.window[0]),
     };
 
     for (span.start..span.end()) |time| {

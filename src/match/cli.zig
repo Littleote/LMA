@@ -101,10 +101,14 @@ pub const command: nargs.Node(Options) = .build(opt.Groups, .any(.{ .name = "mat
                 .description = "Value to use as weights when computing the cross-correlation",
                 .display = "WEIGHT",
             })),
-            .window = .build(opt.Named, .single(.floating(.{ .min = .closed(0.001), .max = .closed(1) }), .{
-                .name = "correlation-window",
-                .description = "Refresh rate of the correlation window, with the size being double this value.",
-            })),
+            .window = .build(opt.Named, .variable(
+                .floating(.{ .min = .closed(0.001), .max = .closed(1) }),
+                .{ .min = 1, .max = 2 },
+                .{
+                    .name = "correlation-window",
+                    .description = "Refresh rate of the correlation window, with the window size being double this value.",
+                },
+            )),
         })),
         .search = .build(opt.Groups, .any(.{ .name = "SEARCH", .show = .hidden }, .{
             .beam_width = .build(opt.Named, .single(.integer(.{ .min_str = "0 (disabled)", .max = 1_000 }), .{
@@ -151,6 +155,53 @@ pub const command: nargs.Node(Options) = .build(opt.Groups, .any(.{ .name = "mat
 }));
 
 pub const Options = struct {
+    threads: usize,
+    time: Time,
+    files: Files,
+    config: Config,
+
+    pub const Config = struct {
+        correlation: Correlation,
+        search: Search,
+        chunk: time.Seconds = .{ .seconds = if (@import("builtin").single_threaded) 24 * 60 * 60 else 60 },
+        decimate: ?u32,
+        smooth: enum { disabled, default } = .disabled,
+        verbose: bool,
+
+        pub const Correlation = struct {
+            weights: lma.pipeline.match.correlation.Weights = .@"const+decibels",
+            window: []const f32 = &.{0.1},
+        };
+
+        pub const Search = struct {
+            beam_width: u16 = 0,
+            dfs_attempts: u16 = 4,
+            memory: u32 = 5,
+            probability: f32 = 0.90,
+            consensus: u8 = 6,
+        };
+    };
+
+    pub const Time = struct {
+        date: time.Date,
+        hour: time.Time,
+        start: ?time.Time,
+        ending: union(enum) {
+            end: time.Time,
+            total: time.Seconds,
+        },
+    };
+
+    pub const Files = struct {
+        inputs: []nargs.params.io.Glob.Pattern,
+        excluded: []const []const u8,
+        stations: []const []const u8,
+        stations_out: ?[]const u8,
+        out_dir: ?[]const u8,
+        outputs: []const []const u8,
+        probe: ?[]const u8,
+    };
+
     pub fn init(gpa: Allocator, io: std.Io, args: std.process.Args) error{ParseFailure}!?Options {
         var buffer: [128]u8 = undefined;
         var tokenizer = nargs.Tokenizer.initFromArgs(gpa, args, true) catch @panic("OOM");
@@ -184,6 +235,20 @@ pub const Options = struct {
 
         var out: Options = undefined;
         command.init(&mem, &diag, gpa, &out) catch {};
+
+        const corr_window = out.config.correlation.window;
+        std.mem.sort(f32, @constCast(corr_window), {}, std.sort.asc(f32));
+        for (corr_window[0 .. corr_window.len - 1], corr_window[1..]) |a, b| {
+            if (2 * a > b) {
+                diag.log(
+                    .invalid_value_reason,
+                    "The sizes of the correlation window are too close ({d} and {d}).",
+                    .{ a, b },
+                );
+                diag.log(.invalid_value_option, "In parameter \"correlation-window\".", .{});
+            }
+        }
+
         if (diag.error_list.items.len > 0) {
             for (diag.error_list.items) |info| {
                 std.log.err("{f}", .{info});
@@ -199,53 +264,6 @@ pub const Options = struct {
     pub fn deinit(self: *Options, gpa: Allocator) void {
         command.deinit(gpa, self);
     }
-
-    threads: usize,
-    time: Time,
-    files: Files,
-    config: Config,
-
-    pub const Config = struct {
-        correlation: Correlation,
-        search: Search,
-        chunk: time.Seconds = .{ .seconds = if (@import("builtin").single_threaded) 24 * 60 * 60 else 60 },
-        decimate: ?u32,
-        smooth: enum { disabled, default } = .disabled,
-        verbose: bool,
-
-        pub const Correlation = struct {
-            weights: lma.pipeline.match.correlation.Weights = .@"const+decibels",
-            window: f32 = 0.1,
-        };
-
-        pub const Search = struct {
-            beam_width: u16 = 0,
-            dfs_attempts: u16 = 4,
-            memory: u32 = 5,
-            probability: f32 = 0.90,
-            consensus: u8 = 6,
-        };
-    };
-
-    pub const Time = struct {
-        date: time.Date,
-        hour: time.Time,
-        start: ?time.Time,
-        ending: union(enum) {
-            end: time.Time,
-            total: time.Seconds,
-        },
-    };
-
-    pub const Files = struct {
-        inputs: []nargs.params.io.Glob.Pattern,
-        excluded: []const []const u8,
-        stations: []const []const u8,
-        stations_out: ?[]const u8,
-        out_dir: ?[]const u8,
-        outputs: []const []const u8,
-        probe: ?[]const u8,
-    };
 };
 
 pub const time = struct {

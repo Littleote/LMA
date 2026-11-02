@@ -168,11 +168,12 @@ pub fn process(
     @memset(masks, 0);
 
     // Correlation information
+    std.debug.assert(info.extra_correlations.len <= 1);
+    std.debug.assert(info.refresh_rate.len == 1 + info.extra_correlations.len);
+
     var update_time: Nano = std.sort.min(u32, nanos, {}, std.sort.asc(u32)) orelse unreachable;
-    if (info.dual_correlation) |dual| {
-        pairsCorrelations(signals, weights, .init(0, std.math.maxInt(u32)), info.step, info.pair_slice, dual, info.aux_buffer);
-    }
-    update_time = info.update(signals, weights, update_time);
+    var update_extra_time: [1]Nano = @splat(update_time);
+    update_time = info.update(signals, weights, update_time, &update_extra_time);
 
     while (true) {
         const idx = std.sort.argMin(u32, nanos, {}, std.sort.asc(u32)) orelse unreachable;
@@ -194,7 +195,7 @@ pub fn process(
         // Update outdated correlation matrix
         if (nanos[idx] > update_time) {
             @branchHint(.unlikely);
-            update_time = info.update(signals, weights, update_time);
+            update_time = info.update(signals, weights, update_time, &update_extra_time);
         }
 
         // Match buffer
@@ -348,11 +349,11 @@ test process {
         .shape = .init(entries, entries),
         .time_matrix = &time_matrix,
         .pair_slice = &@as([entries * entries]SubSlice, @splat(.init(0, 0))),
-        .dual_correlation = null,
+        .extra_correlations = &.{},
         .loglikelihood = &.{},
         .aux_buffer = &.{},
-        .refresh_rate = unlimited,
-        .window_size = unlimited,
+        .refresh_rate = &.{unlimited},
+        .window_margin = unlimited,
     };
 
     const dispatch: Dispatch = .{
@@ -462,40 +463,55 @@ pub const Info = struct {
     pair_slice: []const SubSlice,
     /// The values of loglikelihood between the different stations and lags indexed using `pair_slice`.
     loglikelihood: []Float,
-    /// The values of the untransformed second optional larger correlation between the different stations and lags indexed using `pair_slice`.
-    dual_correlation: ?[]Float,
+    /// The values of the untransformed additional larger correlation between the different stations and lags indexed using `pair_slice`.
+    extra_correlations: []const []Float,
     /// Auxiliary buffer for processing the correlation.
     ///
     /// The buffer should be at least as big as the cross-correlation with the most lag values.
     aux_buffer: []Float,
 
-    /// Window of time to use for the cross-correlation.
-    window_size: Nano,
+    /// Margin for the main window of time to use for the cross-correlation.
+    window_margin: Nano,
     /// Amount of time before invalidating the cross-correlation results.
     ///
-    /// This value should be equal or lower than `window_size`, with a lower value ensuring that
-    /// a partial lightning is not missed due to being on the edge of the correlation window.
-    refresh_rate: Nano,
+    /// The first value of the refresh rate should be the lowest of all.
+    /// There must be one more value `refresh_rate` than `extra_correlations`.
+    /// A lower value ensures that a fast more isolated lightning is not missed.
+    refresh_rate: []const Nano,
 
-    /// Get a window of size `window_size` centered at `start + refresh_rate / 2`.
-    fn endpoints(self: Info, start: u32) SubSlice {
-        const half_range = self.window_size >> 1;
-        const center = @max(half_range, @min(start +| (self.refresh_rate >> 1), std.math.maxInt(u32) - half_range));
+    /// Get a window of size `refresh_rate + margin` centered at `start + refresh_rate / 2`.
+    fn endpoints(start: Nano, refresh: Nano, margin: Nano) SubSlice {
+        const half_range = (refresh +| margin) >> 1;
+        const center = @max(half_range, @min(start +| (refresh >> 1), std.math.maxInt(u32) - half_range));
         const from = center - half_range;
         const to = center + half_range;
         return .initRange(from, to);
     }
 
     /// Update cross-correlation values to the window obtained from `time` and returning the next time it need to be updated.
-    pub fn update(self: *const Info, signals: []const []const Signal, weights: []const []const Float, time: Nano) Nano {
-        pairsCorrelations(signals, weights, self.endpoints(time), self.step, self.pair_slice, self.loglikelihood, self.aux_buffer);
-        var deviation: Float = correlation_deviation;
-        if (self.dual_correlation) |dual| {
-            lma.grid.apply(Float).elementWiseOp(self.loglikelihood, .add, dual);
-            deviation *= comptime @sqrt(2);
+    fn update(self: *const Info, signals: []const []const Signal, weights: []const []const Float, time: Nano, extra_time: []Nano) Nano {
+        std.debug.assert(self.refresh_rate.len >= 1 + self.extra_correlations.len);
+
+        pairsCorrelations(signals, weights, endpoints(time, self.refresh_rate[0], self.window_margin), self.step, self.pair_slice, self.loglikelihood, self.aux_buffer);
+        const deviation: Float = correlation_deviation * @as(Float, @floatFromInt(1 + self.extra_correlations.len));
+
+        for (self.extra_correlations, 0..) |extra, i| {
+            if (extra_time[i] <= time) {
+                pairsCorrelations(
+                    signals,
+                    weights,
+                    endpoints(time, self.refresh_rate[i + 1], self.window_margin),
+                    self.step,
+                    self.pair_slice,
+                    extra,
+                    self.aux_buffer,
+                );
+                extra_time[i] = time +| self.refresh_rate[i + 1];
+            }
+            lma.grid.apply(Float).elementWiseOp(self.loglikelihood, .add, extra);
         }
         lma.grid.apply(Float).loglikelihoodApprox(self.loglikelihood, deviation);
-        return time +| self.refresh_rate;
+        return time +| self.refresh_rate[0];
     }
 };
 
@@ -560,6 +576,7 @@ test Buffers {
 /// Normalize a set of values using the interquartile range (IQR).
 ///
 /// Translate and reescale the values to map the first and third quantile to -0.5 and 0.5 respectively.
+/// In the case that the interquantile range is zero map the median to 0 and the maximum to 3.
 pub fn quantileScale(corr: []Float, aux: []Float) void {
     const ceil: usize = if ((aux.len - 1) % 4 != 0) 1 else 0;
     const q1_idx: usize = @divFloor(aux.len - 1, 4);
@@ -572,14 +589,29 @@ pub fn quantileScale(corr: []Float, aux: []Float) void {
     const q1 = (aux[q1_idx] + aux[q1_idx + ceil]) / 2;
     const q3 = (aux[q3_idx] + aux[q3_idx + ceil]) / 2;
     const iqr = (q3 - q1);
-    const center = (q1 + q3) / 2;
-    lma.grid.apply(Float).standardise(corr, center, iqr);
+    if (iqr < std.math.floatMin(Float)) {
+        const max = std.sort.max(Float, aux, {}, std.sort.asc(Float)) orelse q1 + 1;
+        lma.grid.apply(Float).standardise(corr, q1, (max - q1) / 3);
+    } else {
+        const center = (q1 + q3) / 2;
+        lma.grid.apply(Float).standardise(corr, center, iqr);
+    }
 }
 
 test quantileScale {
     var corr: [11]Float = .{ 12, 15, 0, 3, 3, 7, 9, 19, 18, 4, 6 };
     var aux: [11]Float = @splat(std.math.nan(Float));
     const expected: [11]Float = .{ 0.35, 0.65, -0.85, -0.55, -0.55, -0.15, 0.05, 1.05, 0.95, -0.45, -0.25 };
+
+    quantileScale(&corr, &aux);
+
+    try std.testing.expectEqualSlices(Float, &expected, &corr);
+}
+
+test "quantileScale with 0 variance" {
+    var corr: [11]Float = .{ 0, 0, 0, 0, 0, 0, 0, 20, 15, 0, 0 };
+    var aux: [11]Float = @splat(std.math.nan(Float));
+    const expected: [11]Float = .{ 0, 0, 0, 0, 0, 0, 0, 3.00, 2.25, 0, 0 };
 
     quantileScale(&corr, &aux);
 

@@ -141,6 +141,7 @@ pub fn runChunk(
     for (0..count) |row| {
         if (full_signals[row].empty()) continue;
         for (0..row) |col| {
+            if (row == col) continue;
             if (full_signals[col].empty()) continue;
             const dist = distance_matrix[shape.ravel(row, col)];
             correlation_buffer_size += 2 * root.correlation_size(dist, step);
@@ -159,6 +160,7 @@ pub fn runChunk(
     for (0..count) |row| {
         if (full_signals[row].empty()) continue;
         for (0..row) |col| {
+            if (row == col) continue;
             if (full_signals[col].empty()) continue;
             const dist = distance_matrix[shape.ravel(row, col)];
             const size = root.correlation_size(dist, step);
@@ -212,16 +214,21 @@ pub fn runChunk(
 
     var match_buffers: match.correlation.Buffers = try .init(gpa, @intCast(count), root.max_matches);
     defer match_buffers.deinit(gpa);
+    var refresh_rates: [2]lma.nano.Nano = undefined;
+    const corr_layers = config.correlation.window.len;
+    for (config.correlation.window, 0..) |window, i| {
+        refresh_rates[i] = lma.nano.toNano(window);
+    }
     var match_info: match.correlation.Info = .{
         .step = step,
         .shape = shape,
         .time_matrix = time_matrix,
         .pair_slice = pair_slices,
         .loglikelihood = loglikelihood_buffer,
-        .dual_correlation = if (config.correlation.window.len > 1) dual_correlation_buffer else null,
+        .extra_correlations = if (corr_layers > 1) (&dual_correlation_buffer)[0..1] else &.{},
         .aux_buffer = &aux_correlation_buffer,
-        .window_size = lma.nano.toNano(@min(1, 2 * config.correlation.window[0])),
-        .refresh_rate = lma.nano.toNano(config.correlation.window[0]),
+        .window_margin = refresh_rates[0],
+        .refresh_rate = refresh_rates[0..corr_layers],
     };
 
     for (span.start..span.end()) |time| {

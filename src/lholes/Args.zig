@@ -122,15 +122,15 @@ pub fn generator(self: Args, gpa: Allocator, io: std.Io) !*Generator {
     return try .init(gpa, io, self.input, self.format);
 }
 
+const Coord = struct { latitude: Float, longitude: Float };
 const coord_parsers = .{
-    .latitude = nargs.types.Floating(Float, .{ .min = .closed(-90), .max = .closed(90) }),
-    .longitude = nargs.types.Floating(Float, .{ .min = .closed(-180), .max = .closed(180) }),
+    .latitude = nargs.Value(Float).floating(.{ .min = .closed(-90), .max = .closed(90) }),
+    .longitude = nargs.Value(Float).floating(.{ .min = .closed(-180), .max = .closed(180) }),
 };
-// fn coord(name: []const u8, config: opt.Mixed(struct{Float, Float}).Config) nargs.Node(struct{Float, Float}) {
-//     return .build(opt.Mixed, ...);
-// }
-fn coord(config: opt.Named([2]Float).Config) nargs.Node([2]Float) {
-    return .build(opt.Named, .array(.floating(.{ .min = .closed(-180), .max = .closed(180) }), config));
+fn coord(comptime config: opt.Named(Coord).Config(.mixed)) nargs.Node(Coord) {
+    var final_config = config;
+    final_config.display = .{ .latitude = "LATITUDE", .longitude = "LONGITUDE" };
+    return .build(opt.Named, .mixed(.{ .latitude = coord_parsers.latitude, .longitude = coord_parsers.longitude }, final_config));
 }
 
 const Cli = struct {
@@ -144,12 +144,12 @@ const Cli = struct {
     ffmpeg: bool,
     region: union(enum) {
         center_scale: struct {
-            center: [2]Float,
+            center: Coord,
             scale: [2]Float,
         },
         end_points: struct {
-            from: [2]Float,
-            to: [2]Float,
+            from: Coord,
+            to: Coord,
         },
         preset: enum { catalunya, valencia },
     },
@@ -223,7 +223,8 @@ pub fn parseNargs(gpa: Allocator, io: std.Io, cli: std.process.Args) !Args {
         if (diag.special_flags.get(.help)) {
             var help_buf: [128]u8 = undefined;
             var stdout = std.Io.File.stdout().writer(io, &help_buf);
-            nargs.Help.print(.{ .info = root.info }, .fancy, &stdout.interface) catch {};
+
+            root.info.formatTree(.fancy).format(&stdout.interface) catch {};
             stdout.flush() catch {};
             return error.Help;
         }
@@ -248,12 +249,12 @@ pub fn parseNargs(gpa: Allocator, io: std.Io, cli: std.process.Args) !Args {
 
         .region = switch (command.region) {
             .center_scale => |center_scale| .{ .center_size = .{
-                .center = math.vector.vec2(center_scale.center[0], center_scale.center[1]),
+                .center = math.vector.vec2(center_scale.center.latitude, center_scale.center.longitude),
                 .size = math.vector.vec2(1_000 * center_scale.scale[0], 1_000 * center_scale.scale[1]),
             } },
             .end_points => |end_points| .{ .end_points = .{
-                .origin = math.vector.vec2(end_points.from[0], end_points.from[1]),
-                .end = math.vector.vec2(end_points.to[0], end_points.to[1]),
+                .origin = math.vector.vec2(end_points.from.latitude, end_points.from.longitude),
+                .end = math.vector.vec2(end_points.to.latitude, end_points.to.longitude),
             } },
             .preset => |location| switch (location) {
                 .catalunya => .{ .center_size = .{ .center = math.vector.vec2(41.70, 1.75), .size = math.vector.vec2(300_000, 300_000) } },

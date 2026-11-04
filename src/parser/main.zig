@@ -36,7 +36,7 @@ const Cli = struct {
 
         if (diag.special_flags.get(.help)) {
             var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &buffer);
-            nargs.Help.print(.{ .info = root.info }, .fancy, &stdout.interface) catch {};
+            root.info.formatTree(.fancy).format(&stdout.interface) catch {};
             stdout.flush() catch {};
             return null;
         } else if (diag.special_flags.get(.version)) {

@@ -51,7 +51,7 @@ pub const command: nargs.Node(Options) = .build(opt.Groups, .any(.{ .name = "mat
         })),
     })),
     .files = .build(opt.Groups, .any(.{ .name = "FILES", .show = .usage }, .{
-        .stations = .build(opt.Named, .variable(.string, .{ .min = 1 }, .{
+        .stations = .build(opt.Named, .slice(.string, .{ .min = 1 }, .{
             .name = "stations",
             .description = "File with station data. Accepts \".csv\", \".gps\" and \".loc\".",
             .display = "FILE",
@@ -62,19 +62,19 @@ pub const command: nargs.Node(Options) = .build(opt.Groups, .any(.{ .name = "mat
             .description = "File to output station data with updated delays. Accepts \".csv\".",
             .display = "FILE",
         }))),
-        .inputs = .build(opt.Named, .variable(.wrap(nargs.params.io.Glob), .{ .min = 1 }, .{
+        .inputs = .build(opt.Named, .slice(.wrap(nargs.params.io.Glob), .{ .min = 1 }, .{
             .name = "input",
             .description = "Glob pattern for all signal input files. Accepts \".csv\", \".dat\" and \".bin\" (with or without \".gz\").",
             .display = "GLOB",
             .short = .auto,
         })),
-        .excluded = .build(opt.Named, .variable(.string, .{}, .{
+        .excluded = .build(opt.Named, .slice(.string, .{}, .{
             .name = "exclude",
             .description = "Stations to exclude by name. Only the station name is necessary.",
             .display = "NAME",
             .default = .init(&.{}, "none"),
         })),
-        .outputs = .build(opt.Named, .variable(.string, .{ .max = 5 }, .{
+        .outputs = .build(opt.Named, .slice(.string, .{ .max = 5 }, .{
             .name = "output",
             .description = "Destination file to store the results. Accepts \".csv\", \".dat\" and \".bin\" (with or without \".gz\").",
             .display = "FILE",
@@ -101,7 +101,7 @@ pub const command: nargs.Node(Options) = .build(opt.Groups, .any(.{ .name = "mat
                 .description = "Value to use as weights when computing the cross-correlation",
                 .display = "WEIGHT",
             })),
-            .window = .build(opt.Named, .variable(
+            .window = .build(opt.Named, .slice(
                 .floating(.{ .min = .closed(0.001), .max = .closed(1) }),
                 .{ .min = 1, .max = 2 },
                 .{
@@ -219,11 +219,12 @@ pub const Options = struct {
 
         if (diag.special_flags.get(.help)) {
             var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &buffer);
-            nargs.Help.print(
-                .{ .info = command.info },
-                .{ .name_width = 15, .tree_art = .ascii_arrow, .spacing = true },
-                &stdout.interface,
-            ) catch {};
+            command.info.formatTree(.{
+                .name_width = 15,
+                .tree_art = .ascii_arrow,
+                .spacing = true,
+                .max_line = 100,
+            }).format(&stdout.interface) catch {};
             stdout.flush() catch {};
             return null;
         } else if (diag.special_flags.get(.version)) {

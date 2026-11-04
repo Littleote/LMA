@@ -88,11 +88,11 @@ pub const Cli = struct {
 };
 
 pub const root: nargs.Node(Cli) = .build(opt.Groups, .any(.{ .name = "stations" }, .{
-    .inputs = .build(opt.Named, .variable(.string, .{ .min = 1 }, .{ .name = "input", .description = "Input staion/network files.", .short = .auto })),
+    .inputs = .build(opt.Named, .slice(.string, .{ .min = 1 }, .{ .name = "input", .description = "Input staion/network files.", .short = .auto })),
     .output = .build(opt.Named, .single(.string, .{ .name = "output", .description = "Output staion/network '.csv' file.", .short = .auto })),
     .subset = .optional(
         .{ .default = "All networks." },
-        .build(opt.Named, .variable(Network.parser, .{ .min = 1 }, .{ .name = "subset", .description = "Subset of networks to extract.", .short = .auto })),
+        .build(opt.Named, .slice(Network.parser, .{ .min = 1 }, .{ .name = "subset", .description = "Subset of networks to extract.", .short = .auto })),
     ),
 }));
 

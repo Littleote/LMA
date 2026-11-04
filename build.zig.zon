@@ -1,12 +1,12 @@
 .{
     .name = .lma,
-    .version = "0.1.1+dev12",
+    .version = "0.1.1+dev13",
     .fingerprint = 0x546aaf72f19c0241,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .nice_args = .{
-            .url = "git+https://codeberg.org/Littleote/nice_args.git?ref=v0.1.0#a2d2338742728565e43de52236b9898ed3ca3981",
-            .hash = "nice_args-0.1.0-dev+14-g3sjm61kAwAlKPf5t7l7gvzV2wX39aonmzJcLic4kbI6",
+            .url = "git+https://codeberg.org/Littleote/nice_args.git?ref=v0.1.0#422b00b95fbd9b2b4abad1ba09f728b6e8f5c3e9",
+            .hash = "nice_args-0.1.0-dev+16-g3sjm4vMAwB6zHq-KwXKWwot6xAeNlRwPAzqdpkrRiqu",
         },
     },
     .paths = .{

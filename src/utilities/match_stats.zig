@@ -33,7 +33,7 @@ const Cli = struct {
 
         if (diag.special_flags.get(.help)) {
             var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &buffer);
-            nargs.Help.print(.{ .info = root.info }, .fancy, &stdout.interface) catch {};
+            root.info.formatTree(.fancy).format(&stdout.interface) catch {};
             stdout.flush() catch {};
             return null;
         } else if (diag.special_flags.get(.version)) unreachable;
@@ -55,8 +55,8 @@ const Cli = struct {
 };
 
 const root: nargs.Node(Cli) = .build(opt.Groups, .any(.{ .name = "stats" }, .{
-    .test_name = .build(opt.Named, .variable(.string, .{ .min = 1 }, .{ .name = "name", .description = "Name of a test." })),
-    .test_stdout = .build(opt.Named, .variable(.string, .{ .min = 1 }, .{ .name = "stdout", .description = "Files with the stdout of a test." })),
+    .test_name = .build(opt.Named, .slice(.string, .{ .min = 1 }, .{ .name = "name", .description = "Name of a test." })),
+    .test_stdout = .build(opt.Named, .slice(.string, .{ .min = 1 }, .{ .name = "stdout", .description = "Files with the stdout of a test." })),
     .table_output = .build(opt.Named, .single(.string, .{ .name = "output", .description = "Output file." })),
 }));
 

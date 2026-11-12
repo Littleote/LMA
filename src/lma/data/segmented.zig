@@ -308,8 +308,6 @@ pub fn Segmented(Elem: type) type {
             return self.start_epoch + self.headers.items.len;
         }
 
-        pub const ParseError = error{ ReadFailed, OutOfMemory, InvalidHeader, InvalidValue, BadFile, UnsupportedVersion };
-
         /// Create a copy of the data
         pub fn copy(self: *const Self, gpa: Allocator) error{OutOfMemory}!Self {
             var new_data: Self = .init(gpa);
@@ -326,6 +324,10 @@ pub fn Segmented(Elem: type) type {
         pub fn concatenate(segments: []const Self, gpa: Allocator) error{ OverlappingHeader, OutOfMemory }!Self {
             var elements: usize = segments[0].array.items.len;
             for (1..segments.len) |idx| {
+                std.debug.assert( //
+                    segments[idx].array.items.len ==
+                        if (segments[idx].headers.last()) |tail| tail.end() else 0 //
+                );
                 elements += segments[idx].array.items.len;
                 if (segments[idx - 1].end_epoch() > segments[idx].start_epoch) {
                     @branchHint(.unlikely);
@@ -337,9 +339,10 @@ pub fn Segmented(Elem: type) type {
             var new_data: Self = .init(gpa);
             errdefer new_data.deinit();
 
-            new_data.start_epoch = segments[0].start_epoch;
             try new_data.headers.ensureTotalCapacityPrecise(gpa, headers);
             try new_data.array.ensureTotalCapacityPrecise(gpa, elements);
+
+            new_data.start_epoch = segments[0].start_epoch;
             new_data.headers.appendSliceAssumeCapacity(segments[0].headers.items);
             new_data.array.appendSliceAssumeCapacity(segments[0].array.items);
             for (1..segments.len) |idx| {
@@ -353,23 +356,6 @@ pub fn Segmented(Elem: type) type {
             }
 
             return new_data;
-        }
-
-        /// Remove all unreferenced subslices from array
-        pub fn compress(self: *Self) void {
-            var elements: u32 = 0;
-            for (self.headers.items) |header| elements += header.size;
-            if (elements == self.array.items.len) return;
-
-            var start: u32 = 0;
-            for (self.headers.items) |*header| {
-                const new_header: Header = .{ .start = start, .size = header.size };
-                @memmove(new_header.getReference(Elem, self.array.items), header.getReference(Elem, self.array.items));
-                header.* = new_header;
-                start += header.size;
-            }
-
-            self.array.items.len = elements;
         }
 
         /// Apply a function to the subslices and shift the given amount of data to the previous or earlier epoch
@@ -393,13 +379,9 @@ pub fn Segmented(Elem: type) type {
                 if (last_shift.forward != 0 or new_shift.backward != 0) {
                     const last_header = &self.headers.items[idx - 1];
                     const new_header = &self.headers.items[idx];
-                    const compressed = last_header.start + last_header.size == new_header.start;
+                    std.debug.assert(last_header.start + last_header.size == new_header.start);
 
                     if (last_shift.forward == 0) {
-                        if (!compressed) @memmove(
-                            self.array.items[last_header.start + last_header.size ..][0..new_shift.backward],
-                            self.array.items[new_header.start..][0..new_shift.backward],
-                        );
                         last_header.size += new_shift.backward;
                         new_header.start += new_shift.backward;
                         new_header.size -= new_shift.backward;
@@ -407,10 +389,6 @@ pub fn Segmented(Elem: type) type {
                         last_header.size -= last_shift.forward;
                         new_header.start -= last_shift.forward;
                         new_header.size += last_shift.forward;
-                        if (!compressed) @memmove(
-                            self.array.items[new_header.start..][0..last_shift.forward],
-                            self.array.items[last_header.start + last_header.size ..][0..last_shift.forward],
-                        );
                     } else {
                         const backward = last_header.start + last_header.size - new_shift.backward;
                         const forward = new_header.start + last_shift.forward;
@@ -510,11 +488,11 @@ pub fn Segmented(Elem: type) type {
             }
         };
 
-        /// Return the slice of values corresponding to the header at position `index`
+        /// Return the slice of values corresponding to the header at epoch `epoch`
         ///
-        /// `index` must be either a valid index for headers or null
-        pub fn valuesAt(self: *const Self, index: ?u32) []const Elem {
-            if (index) |idx| {
+        /// If `epoch` is outside the range, return an empty slice
+        pub fn valuesAtEpoch(self: *const Self, epoch: u64) []const Elem {
+            if (self.epochIndex(epoch, .exact)) |idx| {
                 const header = self.headers.items[idx];
                 return header.getConst(Elem, self.array.items);
             }

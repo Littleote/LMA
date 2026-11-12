@@ -16,6 +16,7 @@ const match_info = @import("info.zon");
 pub const std_options: std.Options = .{
     .log_scope_levels = &.{
         .{ .level = .warn, .scope = lma.log.scopes.signal_file },
+        .{ .level = .warn, .scope = lma.log.scopes.probe_file },
         .{ .level = .err, .scope = lma.log.scopes.station_file },
     },
 };
@@ -27,8 +28,6 @@ pub const math = lma.math(Precise);
 pub const max_distance = 200_000.0;
 pub const global_shift: u32 = 50_000_000;
 pub const max_matches: usize = @ceil(1 + max_distance / lma.constants.c / 0.000_080);
-
-pub var probe_data: ?match.probing.List = null;
 
 pub fn correlation_size(dist: Float, step: match.correlation.Step) u32 {
     return 1 + 4 * lma.cast.to(u32, @round(@min(max_distance, dist) / lma.constants.c / step.step));
@@ -43,11 +42,8 @@ pub fn main(init: std.process.Init.Minimal) void {
     const gpa = if (use_safe_allocator) safe_allocator.allocator() else std.heap.smp_allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    // Footer gets zeroed while awaiting
-    // Reason still unknown
-    const io_gpa = if (use_safe_allocator) std.heap.page_allocator else std.heap.smp_allocator;
 
-    var threaded: std.Io.Threaded = .init(io_gpa, .{ .async_limit = .nothing, .concurrent_limit = .nothing, .environ = init.environ });
+    var threaded: std.Io.Threaded = .init(gpa, .{ .async_limit = .nothing, .concurrent_limit = .nothing, .environ = init.environ });
     const io = threaded.io();
 
     var options = cli.Options.init(gpa, io, init.args) catch
@@ -63,24 +59,6 @@ pub fn main(init: std.process.Init.Minimal) void {
     }
 
     var rw_buffer: [1024]u8 = undefined;
-
-    // Load probe file
-    if (options.files.probe) |probe_file| probe: {
-        const file = std.Io.Dir.cwd().openFile(io, probe_file, .{}) catch |err| {
-            std.log.warn("Unable to open probe file {q}. ({})", .{ probe_file, err });
-            break :probe;
-        };
-        defer file.close(io);
-        var file_reader = file.reader(io, &rw_buffer);
-        probe_data = .init(gpa);
-        match.probing.dat.read(&probe_data.?, &file_reader.interface) catch |err| {
-            probe_data.?.deinit();
-            probe_data = null;
-            std.log.warn("Failed to parse probe file {q}. ({})", .{ probe_file, err });
-            break :probe;
-        };
-    }
-    defer if (probe_data) |*data| data.deinit();
 
     // Load stations
     var stations: lma.data.Station.List = .init(gpa);
@@ -219,6 +197,50 @@ pub fn main(init: std.process.Init.Minimal) void {
             analysed,
         },
     ) catch @panic("OOM");
+
+    // Load probe file
+    if (options.files.probe) |probe_file| probe: {
+        const file = std.Io.Dir.cwd().openFile(io, probe_file, .{}) catch |err| {
+            std.log.warn("Unable to open probe file {q}. ({})", .{ probe_file, err });
+            break :probe;
+        };
+        defer file.close(io);
+        var file_reader = file.reader(io, &rw_buffer);
+        var probe: match.probing.List = .init(gpa);
+        defer probe.deinit();
+        match.probing.dat.read(&probe, &file_reader.interface) catch |err| {
+            std.log.warn("Failed to parse probe file {q}. ({})", .{ probe_file, err });
+            break :probe;
+        };
+
+        if (probe.range == null) {
+            std.log.warn("Empty probe file {q}.", .{probe_file});
+            break :probe;
+        }
+
+        std.log.info(
+            "Running probe from {d}:{d}:{d} to {d}:{d}:{d} after loading probe file {q}.",
+            .{
+                @mod(probe.range.?.start / 3600, 24),
+                @mod(probe.range.?.start / 60, 60),
+                @mod(probe.range.?.start, 60),
+                @mod(probe.range.?.end / 3600, 24),
+                @mod(probe.range.?.end / 60, 60),
+                @mod(probe.range.?.end, 60),
+                probe_file,
+            },
+        );
+
+        var probe_config = options.config;
+        probe_config.chunk = .{ .seconds = std.math.maxInt(u32) };
+        probe_config.smooth = .disabled;
+        probe_config.verbose = false;
+
+        runner.runProbe(io, gpa, stations, signal_lists, probe, probe_config) catch |err| switch (err) {
+            error.Canceled => unreachable,
+            error.OutOfMemory => std.log.err("Out of Memory while probing.", .{}),
+        };
+    }
 
     const result = runner.run(io, gpa, stations, signal_lists, options.config, .init(second_start, analysed)) catch |err| switch (err) {
         error.Canceled => unreachable,

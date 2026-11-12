@@ -48,6 +48,8 @@ pub fn run(
             signals,
             config,
             .initRange(work_start, @min(work_start + work, span.end())),
+            null,
+            .{},
         });
     }
     defer for (futures) |*future| {
@@ -91,10 +93,145 @@ pub fn run(
     return .{ .points = output, .stats = statistics };
 }
 
+pub fn runProbe(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    stations: lma.data.Station.List,
+    signals: []const Signal.List,
+    probes: match.probing.List,
+    config: cli.Options.Config,
+) RunError!void {
+    var station_points_buffer: [network.max_network]math.Vec = undefined;
+    const station_points: []math.Vec = station_points_buffer[0..stations.stations.items.len];
+    for (stations.stations.items, station_points) |station, *station_point| {
+        station_point.* = lma.pipeline.transform.gpsToXYZ(ToaSolver.Float, station.point()).build();
+    }
+
+    var info: Dispatch.probe.Info = .{
+        .allocator = probes.allocator,
+        .data = &probes,
+        .old = try .initCapacity(probes.allocator, probes.entries.items.len),
+        .new = .empty,
+    };
+    defer no_log: {
+        const dir = std.Io.Dir.createDirPathOpen(.cwd(), io, ".probe", .{}) catch break :no_log;
+        defer dir.close(io);
+
+        var name_buffer = "probe-??:??:??+??:??.csv".*;
+        const start = probes.range.?.start;
+        const size = probes.range.?.end - probes.range.?.start;
+        const out_name = std.fmt.bufPrint(
+            &name_buffer,
+            "probe-{d:0>2}:{d:0>2}:{d:0>2}+{d:0>2}:{d:0>2}.csv",
+            .{
+                @mod(start / 3600, 24),
+                @mod(start / 60, 60),
+                @mod(start, 60),
+                @mod(size / 60, 60),
+                @mod(size, 60),
+            },
+        ) catch @panic("Name buffer out of sync.");
+
+        const file = dir.createFile(io, out_name, .{}) catch break :no_log;
+        defer file.close(io);
+
+        var out_buffer: [1024]u8 = undefined;
+        var out = file.writer(io, &out_buffer);
+        out.interface.writeAll(
+            "time,lat,lon,alt,solver,state\n",
+        ) catch break :no_log;
+
+        var found: usize, var missed: usize, var new: usize = .{ 0, 0, 0 };
+        for (info.old.items) |p| {
+            out.interface.print(
+                "{d},{d},{d},{d},{s},{s}\n",
+                .{ p.time, p.lat, p.lon, p.alt, @tagName(p.solver), @tagName(p.matching) },
+            ) catch break :no_log;
+            switch (p.matching) {
+                .found => {
+                    found += 1;
+                },
+                .missed => {
+                    missed += 1;
+                },
+                else => unreachable,
+            }
+        }
+        for (info.new.items) |p| {
+            switch (p.matching) {
+                .new => {
+                    new += 1;
+                    out.interface.print(
+                        "{d},{d},{d},{d},{s},{s}\n",
+                        .{ p.time, p.lat, p.lon, p.alt, @tagName(p.solver), @tagName(p.matching) },
+                    ) catch break :no_log;
+                },
+                else => {},
+            }
+        }
+        out.flush() catch break :no_log;
+
+        std.debug.print("F:{d} M:{d} N:{d}\n", .{ found, missed, new });
+        std.debug.print("O: +{d} -{d} ({d}) N: +{d} -{d} ({d})\n", .{
+            found,
+            missed,
+            info.old.items.len,
+            info.new.items.len - new,
+            new,
+            info.new.items.len,
+        });
+
+        info.old.deinit(info.allocator);
+        info.new.deinit(info.allocator);
+    }
+
+    for (probes.entries.items) |entry| {
+        const probe_solver: Dispatch.probe.Solver = for (entry.emissions.get(probes.signal_ids.items)) |signal_id| {
+            if (!signal_id.time.eql(.fromEpoch(entry.epoch))) break .none;
+        } else .unknown;
+
+        info.old.appendAssumeCapacity(.{
+            .time = @as(f64, @floatFromInt(entry.epoch)) + lma.nano.fromNano(f64, entry.nanosecond),
+            .lat = entry.latitude,
+            .lon = entry.longitude,
+            .alt = entry.altitude,
+            .solver = probe_solver,
+            .matching = .missed,
+        });
+    }
+
+    var out = try runChunk(io, gpa, station_points, signals, config, .init(
+        @intCast(probes.range.?.start % (24 * 60 * 60)),
+        @intCast(probes.range.?.end - probes.range.?.start),
+    ), &info, .{});
+
+    out.points.deinit();
+}
+
 const RunError = error{ Canceled, OutOfMemory };
 const RunReturn = struct {
     points: Point.List,
     stats: ToaSolver.Statistics,
+};
+
+comptime {
+    // Footer can get zeroed/corrupted while awaiting if the result alignment is greater than the context alignment.
+    // Reason: IO Threaded doesn't account for max_result_misalignment when allocating the Future, allowing for out of bounds.
+    // ISSUE: https://codeberg.org/ziglang/zig/issues/37586
+    const FnArgs = std.meta.ArgsTuple(@TypeOf(runChunk));
+    const Result = RunError!RunReturn;
+    const fn_alignment = @alignOf(FnArgs);
+    const fn_size = @sizeOf(FnArgs);
+    const result_alignment = @alignOf(Result);
+    // Check for any alignment of context, result won't require extra alignment
+    std.debug.assert(std.mem.isAligned(0 + fn_size, result_alignment));
+    std.debug.assert(std.mem.isAligned(fn_alignment + fn_size, result_alignment));
+}
+
+// Alter the size and alignment of runChunk to circumvent
+// ISSUE: https://codeberg.org/ziglang/zig/issues/37586
+const Align = struct {
+    _: u8 align(@alignOf(RunError!RunReturn)) = 0,
 };
 
 pub fn runChunk(
@@ -104,6 +241,8 @@ pub fn runChunk(
     full_signals: []const Signal.List,
     config: cli.Options.Config,
     span: lma.index.SubSlice,
+    probe_info: ?*Dispatch.probe.Info,
+    _: Align,
 ) RunError!RunReturn {
     const count: u32 = @intCast(stations.len);
     const shape: lma.grid.Shape = .init(count, count);
@@ -190,11 +329,8 @@ pub fn runChunk(
     defer gpa.free(memory_buffer);
 
     var dispatch: Dispatch = .{
-        .solver = .init(
-            stations,
-            memory_buffer,
-            .{},
-        ),
+        .solver = .init(stations, memory_buffer, .{}),
+        .probes_old = if (probe_info) |info| info.old else .empty,
 
         .search_buffer = search_scratch_buffer,
         .beam_search = if (config.search.beam_width == 0) null else .{
@@ -235,31 +371,40 @@ pub fn runChunk(
         try io.checkCancel();
         var size: usize = 0;
         for (full_signals, signals, weight_arrays[0..count], weights) |full_signal, *signal, *weight_array, *weight| {
-            signal.* = full_signal.valuesAt(full_signal.epochIndex(time, .exact));
+            signal.* = full_signal.valuesAtEpoch(time);
             weight_array.clearRetainingCapacity();
             weight.* = try weight_array.addManyAsSlice(gpa, signal.len);
             config.correlation.weights.calculate(signal.*, weight.*);
             size += signal.len;
         }
 
-        dispatch.sources.clearRetainingCapacity();
-        try dispatch.sources.ensureTotalCapacity(gpa, size);
-
-        dispatch.signals = signals;
-        if (root.probe_data) |*probe| {
-            if (probe.range) |range| {
-                if (range.start <= time and time < range.end) {
-                    dispatch.probe = .{ .epoch = time, .list = probe };
-                } else dispatch.probe = null;
-            } else {
-                dispatch.probe = null;
-            }
-        }
         for (dispatch.solver.memory) |*mem| mem.time -= 1;
-        match.correlation.process(&match_info, &match_buffers, signals, weights, &dispatch, Dispatch.dispatch);
+        if (probe_info) |info| {
+            dispatch.probe_view = .{ .epoch = time, .list = info.data };
+            dispatch.signals = signals;
+            dispatch.checkProbes();
 
-        try output.headers.append(gpa, .init(@intCast(output.array.items.len), @intCast(dispatch.sources.items.len)));
-        try output.array.appendSlice(gpa, dispatch.sources.items);
+            var sources_buffer: [1]Point = undefined;
+            dispatch.sources = .initBuffer(&sources_buffer);
+            defer dispatch.sources = .empty;
+
+            try dispatch.probes_new.ensureUnusedCapacity(gpa, size);
+
+            match.correlation.process(&match_info, &match_buffers, signals, weights, &dispatch, Dispatch.probeDispatch);
+        } else {
+            dispatch.sources.clearRetainingCapacity();
+            try dispatch.sources.ensureTotalCapacity(gpa, size);
+
+            match.correlation.process(&match_info, &match_buffers, signals, weights, &dispatch, Dispatch.dispatch);
+
+            try output.headers.append(gpa, .init(@intCast(output.array.items.len), @intCast(dispatch.sources.items.len)));
+            try output.array.appendSlice(gpa, dispatch.sources.items);
+        }
+    }
+
+    if (probe_info) |info| {
+        info.old = dispatch.probes_old;
+        info.new = dispatch.probes_new;
     }
 
     try io.checkCancel();
@@ -268,7 +413,9 @@ pub fn runChunk(
 
 const Dispatch = struct {
     solver: ToaSolver,
-    probe: ?match.probing.View = null,
+    probe_view: match.probing.View = .{ .epoch = 0, .list = &.init(.failing) },
+    probes_old: std.ArrayList(probe.Result) = .empty,
+    probes_new: std.ArrayList(probe.Result) = .empty,
 
     search_buffer: []match.Float,
     depth_first_search: ?match.search.DepthFirstSearch.Options,
@@ -276,6 +423,82 @@ const Dispatch = struct {
 
     signals: []const []const Signal = &.{},
     sources: std.ArrayList(Point),
+
+    const probe = struct {
+        const Info = struct {
+            allocator: std.mem.Allocator,
+            data: *const match.probing.List,
+            old: std.ArrayList(Result),
+            new: std.ArrayList(Result),
+        };
+
+        const Result = struct {
+            time: f64,
+            lat: f32,
+            lon: f32,
+            alt: f32,
+            solver: Solver,
+            matching: Matching,
+        };
+
+        const Solver = enum { unknown, linear, quadratic, none };
+        const Matching = enum { unknown, found, missed, new };
+    };
+
+    fn probeDispatch(
+        context: *Dispatch,
+        reference: match.Candidate,
+        candidates: []const match.Candidate,
+        mask: []match.Candidate.Mask,
+        info: *const match.correlation.Info,
+    ) void {
+        context.dispatch(reference, candidates, mask, info);
+        if (context.sources.last()) |point| {
+            context.sources.clearRetainingCapacity();
+
+            var is_new = true;
+            context.probes_new.appendAssumeCapacity(.{
+                .time = lma.cast.to(f64, context.probe_view.epoch) + lma.nano.fromNano(f64, point.nanosecond),
+                .lat = point.latitude,
+                .lon = point.longitude,
+                .alt = point.altitude,
+                .solver = .linear,
+                .matching = .new,
+            });
+
+            // Check all entries for associated probes
+            const buffer = &context.solver.buffer;
+            const list = context.probe_view.list;
+            for (buffer.entries[0..buffer.len]) |entry| {
+                var id_iter = list.getIterator(
+                    context.probe_view.toSignalId(entry.station, entry.index),
+                );
+                while (id_iter.next()) |id| {
+                    if (context.probes_old.items[id].matching == .found and !is_new) {
+                        continue;
+                    }
+
+                    var count: u8 = 0;
+                    const signals = list.entrySignals(id);
+                    for (signals) |signal_id| {
+                        count += for (buffer.entries[0..buffer.len]) |candidate| {
+                            if (context.probe_view.toSignalId(candidate.station, candidate.index).eql(signal_id)) break 1;
+                        } else 0;
+                    }
+
+                    if (count > 3) {
+                        context.probes_old.items[id].matching = .found;
+                        is_new = false;
+                    }
+                }
+            }
+
+            // Mark if the probes matched any
+            if (!is_new) {
+                context.probes_new.lastPtr().?.matching = .found;
+            }
+        }
+    }
 
     fn dispatch(
         context: *Dispatch,
@@ -286,32 +509,30 @@ const Dispatch = struct {
     ) void {
         const solver: *ToaSolver = &context.solver;
 
-        solver.buffer = .at(solver.stations[reference.station], ToaSolver.c * lma.nano.fromNano(ToaSolver.Float, reference.nanosecond));
+        solver.buffer = .at(
+            solver.stations[reference.station],
+            ToaSolver.c * lma.nano.fromNano(ToaSolver.Float, reference.nanosecond),
+        );
 
-        const found: bool = blk: {
-            for (solver.memory) |prev_source| {
-                if (context.solve(solver.solveFromPoint(reference, &prev_source, candidates), mask)) break :blk true;
+        for (solver.memory) |prev_source| {
+            if (context.solve(solver.solveFromPoint(reference, &prev_source, candidates), mask)) return;
+        }
+
+        if (context.depth_first_search) |*config| {
+            var iter: match.search.DepthFirstSearch = .init(reference, candidates, context.search_buffer, info, config);
+
+            while (iter.next()) |set| {
+                if (context.solve(solver.solveSet(set, candidates), mask)) return;
             }
+        }
 
-            if (context.depth_first_search) |*config| {
-                var iter: match.search.DepthFirstSearch = .init(reference, candidates, context.search_buffer, info, config);
+        if (context.beam_search) |*config| {
+            var iter: match.search.BeamSearch = .init(reference, candidates, context.search_buffer, info, config);
 
-                while (iter.next()) |set| {
-                    if (context.solve(solver.solveSet(set, candidates), mask)) break :blk true;
-                }
+            while (iter.next()) |set| {
+                if (context.solve(solver.solveSet(set, candidates), mask)) return;
             }
-
-            if (context.beam_search) |*config| {
-                var iter: match.search.BeamSearch = .init(reference, candidates, context.search_buffer, info, config);
-
-                while (iter.next()) |set| {
-                    if (context.solve(solver.solveSet(set, candidates), mask)) break :blk true;
-                }
-            }
-            break :blk false;
-        };
-
-        _ = found;
+        }
     }
 
     fn solve(context: *Dispatch, maybe_source: ?ToaSolver.Source, masking: []match.Candidate.Mask) bool {
@@ -325,6 +546,29 @@ const Dispatch = struct {
             }
         }
         return false;
+    }
+
+    fn checkProbes(context: *Dispatch) void {
+        const view = context.probe_view;
+        const solver = &context.solver;
+        for (view.list.entries.items, 0..) |entry, idx| {
+            if (!view.isSameTime(entry)) continue;
+            var candidates_buffer: [network.max_network]match.Candidate = undefined;
+            const candidate_count = view.buildCandidates(entry, context.signals, &candidates_buffer).?;
+            const candidates = candidates_buffer[0..candidate_count];
+
+            solver.buffer = .at(solver.stations[candidates[0].station], ToaSolver.c * lma.nano.fromNano(f64, candidates[0].nanosecond));
+            if (context.solver.solveSet(candidates, candidates)) |_| {
+                context.probes_old.items[idx].solver = .linear;
+            } else {
+                const point = lma.pipeline.transform.gpsToXYZ(Float, .{ .elems = .{ entry.latitude, entry.longitude, entry.altitude, 0 } });
+                if (context.solver.solveFromPoint(candidates[0], &.{ .point = point.build(), .time = 0 }, candidates)) |_| {
+                    context.probes_old.items[idx].solver = .quadratic;
+                } else {
+                    context.probes_old.items[idx].solver = .none;
+                }
+            }
+        }
     }
 };
 

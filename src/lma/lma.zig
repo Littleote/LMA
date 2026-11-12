@@ -20,6 +20,7 @@ pub const log = struct {
         pub const signal_file: @EnumLiteral() = .@"LMA signal file";
         pub const points_file: @EnumLiteral() = .@"LMA flash sources file";
         pub const station_file: @EnumLiteral() = .@"LMA station file";
+        pub const probe_file: @EnumLiteral() = .@"LMA signal probe file";
     };
 
     pub const hierarchy = struct {
@@ -34,6 +35,7 @@ pub const log = struct {
         pub const signal_file: @EnumLiteral() = scope_or_default(scopes.signal_file, file_rw);
         pub const points_file: @EnumLiteral() = scope_or_default(scopes.points_file, file_rw);
         pub const station_file: @EnumLiteral() = scope_or_default(scopes.station_file, file_rw);
+        pub const probe_file: @EnumLiteral() = scope_or_default(scopes.probe_file, signal_file);
     };
 };
 

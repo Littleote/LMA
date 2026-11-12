@@ -756,7 +756,7 @@ pub const output = struct {
 
             var it = std.mem.tokenizeScalar(u8, line, ' ');
 
-            current_value.nanosecond = try getInt(u32, it.next(), -9, 10);
+            current_value.nanosecond = 4 * try getInt(u32, it.next(), -9, 10);
             current_value.latitude = try getFloat(f32, it.next());
             current_value.longitude = try getFloat(f32, it.next());
             current_value.altitude = try getFloat(f32, it.next());

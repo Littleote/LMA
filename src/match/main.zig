@@ -178,7 +178,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         .end => |end| end.toSeconds(),
         .total => |total| second_start + total.seconds,
     };
-    const analysed = second_end - second_start;
+    const analysed = second_end -| second_start;
 
     var out_dir: std.Io.Dir = if (options.files.out_dir) |dir| std.Io.Dir.cwd().createDirPathOpen(io, dir, .{}) catch |e| switch (e) {
         error.Canceled => unreachable,
@@ -200,34 +200,38 @@ pub fn main(init: std.process.Init.Minimal) void {
 
     // Load probe file
     if (options.files.probe) |probe_file| probe: {
-        const file = std.Io.Dir.cwd().openFile(io, probe_file, .{}) catch |err| {
-            std.log.warn("Unable to open probe file {q}. ({})", .{ probe_file, err });
-            break :probe;
-        };
-        defer file.close(io);
-        var file_reader = file.reader(io, &rw_buffer);
         var probe: match.probing.List = .init(gpa);
         defer probe.deinit();
-        match.probing.dat.read(&probe, &file_reader.interface) catch |err| {
-            std.log.warn("Failed to parse probe file {q}. ({})", .{ probe_file, err });
-            break :probe;
-        };
 
-        if (probe.range == null) {
-            std.log.warn("Empty probe file {q}.", .{probe_file});
-            break :probe;
+        // Loand and check input file
+        {
+            const file = std.Io.Dir.cwd().openFile(io, probe_file.input, .{}) catch |err| {
+                std.log.warn("Unable to open probe file {q}. ({})", .{ probe_file.input, err });
+                break :probe;
+            };
+            defer file.close(io);
+            var file_reader = file.reader(io, &rw_buffer);
+            match.probing.dat.read(&probe, &file_reader.interface) catch |err| {
+                std.log.warn("Failed to parse probe file {q}. ({})", .{ probe_file.input, err });
+                break :probe;
+            };
+
+            if (probe.range == null) {
+                std.log.warn("Empty probe file {q}.", .{probe_file.input});
+                break :probe;
+            }
         }
 
         std.log.info(
-            "Running probe from {d}:{d}:{d} to {d}:{d}:{d} after loading probe file {q}.",
+            "Successfully loaded probe file {q}. Running probe from {d}:{d}:{d} to {d}:{d}:{d}.",
             .{
+                probe_file.input,
                 @mod(probe.range.?.start / 3600, 24),
                 @mod(probe.range.?.start / 60, 60),
                 @mod(probe.range.?.start, 60),
                 @mod(probe.range.?.end / 3600, 24),
                 @mod(probe.range.?.end / 60, 60),
                 @mod(probe.range.?.end, 60),
-                probe_file,
             },
         );
 
@@ -236,83 +240,102 @@ pub fn main(init: std.process.Init.Minimal) void {
         probe_config.smooth = .disabled;
         probe_config.verbose = false;
 
-        runner.runProbe(io, gpa, stations, signal_lists, probe, probe_config) catch |err| switch (err) {
-            error.Canceled => unreachable,
-            error.OutOfMemory => std.log.err("Out of Memory while probing.", .{}),
-        };
-    }
-
-    const result = runner.run(io, gpa, stations, signal_lists, options.config, .init(second_start, analysed)) catch |err| switch (err) {
-        error.Canceled => unreachable,
-        error.OutOfMemory => @panic("OOM"),
-    };
-    var output = result.points;
-    defer output.deinit();
-
-    if (options.config.smooth != .disabled) switch (options.config.smooth) {
-        .disabled => unreachable,
-        .default => lma.data.Point.smooth(&output, gpa, .default) catch {
-            std.log.warn("Failed to smooth output, not enough memory, skipping this step.", .{});
-        },
-    };
-
-    for (stations.stations.items, 0..) |*station, i| {
-        const correction = lma.nano.toDelta(result.stats.stations[i].calibration());
-        station.delay -= correction;
-    }
-
-    const out_files: []const []const u8 = if (options.files.outputs.len == 0)
-        &.{default_out_file}
-    else
-        options.files.outputs;
-
-    const out_extra: files.points.Extra = .{ .dat = .{
-        .network = &stations,
-        .stats = (&result.stats)[0..1],
-        .time = .{
-            .year = time_date.year,
-            .month = time_date.month,
-            .day = time_date.day,
-
-            .hour = time_start.hour,
-            .minute = time_start.minute,
-            .second = time_start.second,
-
-            .analyzed = analysed,
-        },
-        .version = match_info.name ++ "-" ++ match_info.version,
-        .command = init.args.toSlice(arena.allocator()) catch null,
-    } };
-
-    for (out_files) |out| {
-        const err: anyerror = skip: {
-            const file = out_dir.createFile(io, out, .{}) catch |err| break :skip err;
+        {
+            const file = std.Io.Dir.cwd().createFile(io, probe_file.output, .{}) catch |err| {
+                std.log.warn("Unable to create probe output file {q}. ({})", .{ probe_file.output, err });
+                break :probe;
+            };
             defer file.close(io);
             var file_writer = file.writer(io, &rw_buffer);
-            files.points.write(&output, &file_writer.interface, out, out_extra) catch |err| break :skip err;
-            continue;
-        };
-        std.log.warn("Failed to write to file {q}. ({})", .{ out, err });
+            runner.runProbe(io, gpa, stations, signal_lists, probe, &file_writer.interface, probe_config) catch |err| switch (err) {
+                error.Canceled => unreachable,
+                error.OutOfMemory => std.log.err("Out of Memory while probing.", .{}),
+            };
+        }
     }
 
-    bad_out: {
-        var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &rw_buffer);
-        defer stdout.flush() catch {};
-        stdout.interface.print("Total points: {d}\n", .{output.array.items.len}) catch break :bad_out;
-    }
-
-    if (options.files.stations_out) |stations_out| stations: {
-        const file = std.Io.Dir.cwd().createFile(io, stations_out, .{}) catch |err| {
-            std.log.warn("Unable to generate output station/network file {q}. ({})", .{ stations_out, err });
-            break :stations;
+    if (analysed == 0) {
+        std.log.info("Skipping solver. (no solutions between {d:0>2}:{d:0>2}:{d:0>2} and {d:0>2}:{d:0>2}:{d:0>2}", .{
+            @mod(second_start / 3600, 24),
+            @mod(second_start / 60, 60),
+            @mod(second_start, 60),
+            @mod(second_end / 3600, 24),
+            @mod(second_end / 60, 60),
+            @mod(second_end, 60),
+        });
+    } else {
+        const result = runner.run(io, gpa, stations, signal_lists, options.config, .init(second_start, analysed)) catch |err| switch (err) {
+            error.Canceled => unreachable,
+            error.OutOfMemory => @panic("OOM"),
         };
-        defer file.close(io);
-        var file_writer = file.writer(io, &rw_buffer);
+        var output = result.points;
+        defer output.deinit();
 
-        lma.data.Station.csv.write(&stations, &file_writer.interface, null) catch {
-            std.log.warn("Failed to write updated station/network data to file {q}. ({})", .{ stations_out, file_writer.err orelse error.Unknown });
-            break :stations;
+        if (options.config.smooth != .disabled) switch (options.config.smooth) {
+            .disabled => unreachable,
+            .default => lma.data.Point.smooth(&output, gpa, .default) catch {
+                std.log.warn("Failed to smooth output, not enough memory, skipping this step.", .{});
+            },
         };
+
+        for (stations.stations.items, 0..) |*station, i| {
+            const correction = lma.nano.toDelta(result.stats.stations[i].calibration());
+            station.delay -= correction;
+        }
+
+        const out_files: []const []const u8 = if (options.files.outputs.len == 0)
+            &.{default_out_file}
+        else
+            options.files.outputs;
+
+        const out_extra: files.points.Extra = .{ .dat = .{
+            .network = &stations,
+            .stats = (&result.stats)[0..1],
+            .time = .{
+                .year = time_date.year,
+                .month = time_date.month,
+                .day = time_date.day,
+
+                .hour = time_start.hour,
+                .minute = time_start.minute,
+                .second = time_start.second,
+
+                .analyzed = analysed,
+            },
+            .version = match_info.name ++ "-" ++ match_info.version,
+            .command = init.args.toSlice(arena.allocator()) catch null,
+        } };
+
+        for (out_files) |out| {
+            const err: anyerror = skip: {
+                const file = out_dir.createFile(io, out, .{}) catch |err| break :skip err;
+                defer file.close(io);
+                var file_writer = file.writer(io, &rw_buffer);
+                files.points.write(&output, &file_writer.interface, out, out_extra) catch |err| break :skip err;
+                continue;
+            };
+            std.log.warn("Failed to write to file {q}. ({})", .{ out, err });
+        }
+
+        bad_out: {
+            var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &rw_buffer);
+            defer stdout.flush() catch {};
+            stdout.interface.print("Total points: {d}\n", .{output.array.items.len}) catch break :bad_out;
+        }
+
+        if (options.files.stations_out) |stations_out| stations: {
+            const file = std.Io.Dir.cwd().createFile(io, stations_out, .{}) catch |err| {
+                std.log.warn("Unable to generate output station/network file {q}. ({})", .{ stations_out, err });
+                break :stations;
+            };
+            defer file.close(io);
+            var file_writer = file.writer(io, &rw_buffer);
+
+            lma.data.Station.csv.write(&stations, &file_writer.interface, null) catch {
+                std.log.warn("Failed to write updated station/network data to file {q}. ({})", .{ stations_out, file_writer.err orelse error.Unknown });
+                break :stations;
+            };
+        }
     }
 }
 

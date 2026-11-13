@@ -388,8 +388,8 @@ const Demo = struct {
             "--analyse=10:00",
         });
         if (probing) run.addArgs(&.{
-            "--probe",
-            "data/points/" ++ date.date ++ "/probes/" ++ date.date ++ "_" ++ date.time ++ "_0600.dat",
+            "--probe-in",  "data/points/" ++ date.date ++ "/probes/" ++ date.date ++ "_" ++ date.time ++ ".dat",
+            "--probe-out", "data/points/" ++ date.date ++ "/probes/out-" ++ date.date ++ "_" ++ date.time ++ ".csv",
         });
         run.addPassthruArgs();
         step.dependOn(&run.step);

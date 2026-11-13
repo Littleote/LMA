@@ -87,12 +87,18 @@ pub const command: nargs.Node(Options) = .build(opt.Groups, .any(.{ .name = "mat
             .display = "PATH",
             .default = .init(null, "current working directory"),
         })),
-        .probe = .build(opt.Named, .single(.optional(.string), .{
-            .name = "probe",
-            .description = "Points to probe the method. Accepts \".dat\".",
-            .display = "FILE",
-            .default = .init(null, "No probe"),
-        })),
+        .probe = .optional(.{ .default = "No probe" }, .build(opt.Groups, .any(.{ .name = "PROBE", .show = .hidden }, .{
+            .input = .build(opt.Named, .single(.string, .{
+                .name = "probe-in",
+                .description = "Points to probe the solver. Accepts \".dat\".",
+                .display = "FILE",
+            })),
+            .output = .build(opt.Named, .single(.string, .{
+                .name = "probe-out",
+                .description = "Results of the probed points. Accepts \".csv\".",
+                .display = "FILE",
+            })),
+        }))),
     })),
     .config = .build(opt.Groups, .any(.{ .name = "CONFIG", .show = .{ .description = "LMA solver configuration" } }, .{
         .correlation = .build(opt.Groups, .any(.{ .name = "CORRELATION", .show = .hidden }, .{
@@ -199,7 +205,12 @@ pub const Options = struct {
         stations_out: ?[]const u8,
         out_dir: ?[]const u8,
         outputs: []const []const u8,
-        probe: ?[]const u8,
+        probe: ?Probe,
+
+        pub const Probe = struct {
+            input: []const u8,
+            output: []const u8,
+        };
     };
 
     pub fn init(gpa: Allocator, io: std.Io, args: std.process.Args) error{ParseFailure}!?Options {

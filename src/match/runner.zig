@@ -99,6 +99,7 @@ pub fn runProbe(
     stations: lma.data.Station.List,
     signals: []const Signal.List,
     probes: match.probing.List,
+    probe_out: *std.Io.Writer,
     config: cli.Options.Config,
 ) RunError!void {
     var station_points_buffer: [network.max_network]math.Vec = undefined;
@@ -113,77 +114,6 @@ pub fn runProbe(
         .old = try .initCapacity(probes.allocator, probes.entries.items.len),
         .new = .empty,
     };
-    defer no_log: {
-        const dir = std.Io.Dir.createDirPathOpen(.cwd(), io, ".probe", .{}) catch break :no_log;
-        defer dir.close(io);
-
-        var name_buffer = "probe-??:??:??+??:??.csv".*;
-        const start = probes.range.?.start;
-        const size = probes.range.?.end - probes.range.?.start;
-        const out_name = std.fmt.bufPrint(
-            &name_buffer,
-            "probe-{d:0>2}:{d:0>2}:{d:0>2}+{d:0>2}:{d:0>2}.csv",
-            .{
-                @mod(start / 3600, 24),
-                @mod(start / 60, 60),
-                @mod(start, 60),
-                @mod(size / 60, 60),
-                @mod(size, 60),
-            },
-        ) catch @panic("Name buffer out of sync.");
-
-        const file = dir.createFile(io, out_name, .{}) catch break :no_log;
-        defer file.close(io);
-
-        var out_buffer: [1024]u8 = undefined;
-        var out = file.writer(io, &out_buffer);
-        out.interface.writeAll(
-            "time,lat,lon,alt,solver,state\n",
-        ) catch break :no_log;
-
-        var found: usize, var missed: usize, var new: usize = .{ 0, 0, 0 };
-        for (info.old.items) |p| {
-            out.interface.print(
-                "{d},{d},{d},{d},{s},{s}\n",
-                .{ p.time, p.lat, p.lon, p.alt, @tagName(p.solver), @tagName(p.matching) },
-            ) catch break :no_log;
-            switch (p.matching) {
-                .found => {
-                    found += 1;
-                },
-                .missed => {
-                    missed += 1;
-                },
-                else => unreachable,
-            }
-        }
-        for (info.new.items) |p| {
-            switch (p.matching) {
-                .new => {
-                    new += 1;
-                    out.interface.print(
-                        "{d},{d},{d},{d},{s},{s}\n",
-                        .{ p.time, p.lat, p.lon, p.alt, @tagName(p.solver), @tagName(p.matching) },
-                    ) catch break :no_log;
-                },
-                else => {},
-            }
-        }
-        out.flush() catch break :no_log;
-
-        std.debug.print("F:{d} M:{d} N:{d}\n", .{ found, missed, new });
-        std.debug.print("O: +{d} -{d} ({d}) N: +{d} -{d} ({d})\n", .{
-            found,
-            missed,
-            info.old.items.len,
-            info.new.items.len - new,
-            new,
-            info.new.items.len,
-        });
-
-        info.old.deinit(info.allocator);
-        info.new.deinit(info.allocator);
-    }
 
     for (probes.entries.items) |entry| {
         const probe_solver: Dispatch.probe.Solver = for (entry.emissions.get(probes.signal_ids.items)) |signal_id| {
@@ -204,8 +134,56 @@ pub fn runProbe(
         @intCast(probes.range.?.start % (24 * 60 * 60)),
         @intCast(probes.range.?.end - probes.range.?.start),
     ), &info, .{});
-
     out.points.deinit();
+
+    no_log: {
+        probe_out.writeAll(
+            "time,lat,lon,alt,solver,state\n",
+        ) catch break :no_log;
+
+        var found: usize, var missed: usize, var new: usize = .{ 0, 0, 0 };
+        for (info.old.items) |p| {
+            probe_out.print(
+                "{d},{d},{d},{d},{s},{s}\n",
+                .{ p.time, p.lat, p.lon, p.alt, @tagName(p.solver), @tagName(p.matching) },
+            ) catch break :no_log;
+            switch (p.matching) {
+                .found => {
+                    found += 1;
+                },
+                .missed => {
+                    missed += 1;
+                },
+                else => unreachable,
+            }
+        }
+        for (info.new.items) |p| {
+            switch (p.matching) {
+                .new => {
+                    new += 1;
+                    probe_out.print(
+                        "{d},{d},{d},{d},{s},{s}\n",
+                        .{ p.time, p.lat, p.lon, p.alt, @tagName(p.solver), @tagName(p.matching) },
+                    ) catch break :no_log;
+                },
+                else => {},
+            }
+        }
+        probe_out.flush() catch break :no_log;
+
+        std.log.info("Common: {d} Missed: {d} Added: {d}", .{ found, missed, new });
+        std.log.info(
+            "Probes: {d}(common) {d}(missed) {d}(total)",
+            .{ found, missed, info.old.items.len },
+        );
+        std.log.info(
+            "Solver: {d}(common) {d}(missed) {d}(total)",
+            .{ info.new.items.len - new, new, info.new.items.len },
+        );
+
+        info.old.deinit(info.allocator);
+        info.new.deinit(info.allocator);
+    }
 }
 
 const RunError = error{ Canceled, OutOfMemory };

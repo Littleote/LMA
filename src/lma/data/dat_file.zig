@@ -681,7 +681,7 @@ pub const output = struct {
             return error.InvalidHeader;
         }
 
-        try parsePoints(points, r, start_time.?, header_count.? + 1, values_count.?);
+        try parsePoints(points, r, start_time.?, header_count.?, values_count.?);
     }
 
     pub fn readSkipPrologue(
@@ -720,7 +720,8 @@ pub const output = struct {
         // Parse data section
         std.debug.assert(points.headers.items.len == 0);
         points.array.clearRetainingCapacity();
-        try points.headers.ensureTotalCapacityPrecise(points.allocator, headers);
+        // Allow starting on the second previous to the start time
+        try points.headers.ensureTotalCapacityPrecise(points.allocator, headers + 1);
         try points.array.ensureTotalCapacityPrecise(points.allocator, entries);
 
         var epoch: [5]u8 = undefined;
@@ -742,6 +743,12 @@ pub const output = struct {
 
                 if (next_epoch < current_epoch) {
                     @branchHint(.cold);
+                    // Allow only for the first entry in the file
+                    if (points.array.items.len == 0 and next_epoch + 1 == current_epoch) {
+                        points.headers.clearRetainingCapacity();
+                        points.start_epoch -= 1;
+                        break :advance;
+                    }
                     log.err("Entries out of order. Value at {d}.XXX followed by {d}.XXX", .{ current_epoch, next_epoch });
                     return error.BadFile;
                 } else if (start_epoch + headers <= next_epoch) {

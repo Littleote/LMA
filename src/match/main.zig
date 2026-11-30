@@ -255,7 +255,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     }
 
     if (analysed == 0) {
-        std.log.info("Skipping solver. (no solutions between {d:0>2}:{d:0>2}:{d:0>2} and {d:0>2}:{d:0>2}:{d:0>2}", .{
+        std.log.info("Skipping solver. (no solutions between {d:0>2}:{d:0>2}:{d:0>2} and {d:0>2}:{d:0>2}:{d:0>2}).", .{
             @mod(second_start / 3600, 24),
             @mod(second_start / 60, 60),
             @mod(second_start, 60),

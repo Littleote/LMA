@@ -17,16 +17,15 @@ const vec3 = math.vector.vec3;
 const splat = math.vector.splat;
 
 const max_network = lma.constants.network.max_network;
-const min_consensus = lma.constants.network.min_consensus;
-const early_exit = false;
 const preference: enum { max_stations, min_chi_sq } = .min_chi_sq;
+const tune_altitude = false;
 
 const memory_near = 1_000;
 const memory_far = 2_000;
 
 pub const Config = struct {
     max_distance: Float = 250_000,
-    // ADD ENFORCED MIN CONSENSUS
+    min_consensus: u8 = lma.constants.network.min_consensus,
 };
 
 pub fn init(stations: []const Vec, memory_buffer: []Source, config: Config) ToaSolver {
@@ -72,7 +71,7 @@ pub fn solveFromPoint(self: *ToaSolver, reference: match.Candidate, base_source:
     const xyz = base_source.point - self.buffer.ref_point;
     self.statistics.counts.buffer_source +|= 1;
     self.bufferFromSource(&.{ .point = xyz, .time = -length(xyz) }, candidates, 500);
-    if (self.buffer.len < min_consensus) return null;
+    if (self.buffer.len < self.config.min_consensus) return null;
 
     const initial: Source = .{ .point = xyz, .time = -length(xyz) };
     self.bufferFromSource(&initial, candidates, memory_far);
@@ -90,7 +89,7 @@ pub fn solveSet(self: *ToaSolver, matched: []const match.Candidate, candidates: 
 }
 
 fn initialSolution(self: *ToaSolver) ?Source {
-    if (self.buffer.len < min_consensus) return null;
+    if (self.buffer.len < self.config.min_consensus) return null;
 
     self.statistics.counts.solve_linear +|= 1;
     var source = solveLinear(&self.buffer);
@@ -135,7 +134,7 @@ fn refinedSolution(self: *ToaSolver, input: *const Source) ?Source {
     var source: Source = undefined;
     var chi_sq: Float = undefined;
     var worst_station: u8 = undefined;
-    while (self.buffer.len >= min_consensus) {
+    while (self.buffer.len >= self.config.min_consensus) {
 
         // Solve quadratic optimization with L-M
         self.statistics.counts.solve_quadratic +|= 1;
@@ -157,7 +156,7 @@ fn refinedSolution(self: *ToaSolver, input: *const Source) ?Source {
     switch (preference) {
         .max_stations => {},
         .min_chi_sq => {
-            while (self.buffer.len > min_consensus) {
+            while (self.buffer.len > self.config.min_consensus) {
 
                 // Solve quadratic optimization with L-M
                 const new_source = blk: {
@@ -192,7 +191,7 @@ fn refinedSolution(self: *ToaSolver, input: *const Source) ?Source {
 /// Solve the TOA problem using a linear approximation and refines the solution with a quadratic optimization method
 ///
 /// **NOTE**: the first element of buffer is expected to be the reference point
-fn solveLinear(buffer: *Buffer) Source {
+fn solveLinear(buffer: *const Buffer) Source {
     if (!@reduce(.And, buffer.data[0] == splat(0))) @panic("bad linear input");
     const equations = buffer.len - 1;
     var bias: [max_network]Float = undefined;
@@ -214,7 +213,7 @@ fn solveLinear(buffer: *Buffer) Source {
 }
 
 const ls = least_squares.gauss_newton;
-fn solveLeastSquares(buffer: *Buffer, input: *const Source, options: ls.Options) Source {
+fn solveLeastSquares(buffer: *const Buffer, input: *const Source, options: ls.Options) Source {
     const input_vec: Vec = space_time(input.point, input.time);
 
     // Solve quadratic optimization with L-M
@@ -226,14 +225,70 @@ fn solveLeastSquares(buffer: *Buffer, input: *const Source, options: ls.Options)
     };
 }
 
+fn solveHeight(buffer: *const Buffer, input: math.ElemVec) Float {
+    const max_height = 20_000.0;
+    const min_height = 0.0;
+    const min_step = 10.0;
+
+    const up = up: {
+        var up_gps = input;
+        up_gps.elems[2] = max_height;
+        const max = lma.pipeline.transform.gpsToXYZ(Float, up_gps).build();
+        up_gps.elems[2] = min_height;
+        const min = lma.pipeline.transform.gpsToXYZ(Float, up_gps).build();
+        break :up max - min;
+    };
+
+    var gps = input;
+    var step: Float = (max_height - min_height) / 4;
+    const altitude = &gps.elems[2];
+
+    altitude.* = (min_height + max_height) / 2;
+    while (true) {
+        const xyz = lma.pipeline.transform.gpsToXYZ(Float, gps).build() - buffer.ref_point;
+        var sum_delay: Float = 0.0;
+        var sum_cosine: Float = 0.0;
+        var sum_product: Float = 0.0;
+        for (0..buffer.len) |idx| {
+            const delta = xyz - buffer.entries[idx].point;
+            const norm = length(delta);
+            const time = buffer.entries[idx].time;
+
+            const delay = norm - time;
+            const cosine = math.vector.dot(delta, up) / norm;
+
+            sum_delay += delay;
+            sum_cosine += cosine;
+            sum_product += delay * cosine;
+        }
+
+        const diff = @as(Float, buffer.len) * sum_product - (sum_delay * sum_cosine);
+
+        altitude.* += if (diff < 0) step else -step;
+        if (step <= min_step) break;
+        step /= 2;
+    }
+
+    return altitude.*;
+}
+
 pub fn sourceToPoint(self: *ToaSolver, source: *const Source) ?Point {
     const chi_squared = source.chiSquared(&self.buffer);
     if (chi_squared > max_chi_sq) return null;
     const t = (source.time + self.buffer.ref_time) / c;
     if (t < 0.0) return null;
     const xyz = source.point + self.buffer.ref_point;
-    const gps = lma.pipeline.transform.xyzToGPS(f64, .init(xyz)).cast(f32);
+    const gps = lma.pipeline.transform.xyzToGPS(Float, .init(xyz));
     if (gps.z() < -1_000.0 or 20_000 < gps.z()) return null;
+
+    // Refine the altitude with only the nearest stations
+    const new_altitude = if (tune_altitude) alt: {
+        self.buffer.order(source.point);
+        const buffer_len = self.buffer.len;
+        self.buffer.len = 4;
+        defer self.buffer.len = buffer_len;
+        break :alt solveHeight(&self.buffer, gps);
+    } else gps.z();
     const nano = lma.nano.toNano(t);
     const dbw = source.dBW(&self.buffer);
 
@@ -248,9 +303,9 @@ pub fn sourceToPoint(self: *ToaSolver, source: *const Source) ?Point {
 
     return .{
         .nanosecond = nano,
-        .latitude = gps.x(),
-        .longitude = gps.y(),
-        .altitude = gps.z(),
+        .latitude = @floatCast(gps.x()),
+        .longitude = @floatCast(gps.y()),
+        .altitude = @floatCast(new_altitude),
         .station_mask = mask,
         .measure_error = @floatCast(chi_squared),
         .dBW = @floatCast(dbw),
@@ -475,19 +530,23 @@ const Buffer = struct {
     pub fn swapLast(self: *Buffer, station: u8) void {
         if (self.keys[station]) |key| {
             const last_key = self.len - 1;
-            if (key == last_key) return;
-
-            const last_entry = self.entries[last_key];
-            self.entries[last_key] = self.entries[key];
-            self.entries[key] = last_entry;
-
-            const last_data = self.data[last_key];
-            self.data[last_key] = self.data[key];
-            self.data[key] = last_data;
-
-            self.keys[station] = last_key;
-            self.keys[last_entry.station] = key;
+            self.swapEntries(key, last_key);
         }
+    }
+
+    pub fn swapEntries(self: *Buffer, a: u8, b: u8) void {
+        if (a == b) return;
+
+        const b_entry = self.entries[b];
+        self.entries[b] = self.entries[a];
+        self.entries[a] = b_entry;
+
+        const b_data = self.data[b];
+        self.data[b] = self.data[a];
+        self.data[a] = b_data;
+
+        self.keys[self.entries[a].station] = a;
+        self.keys[self.entries[b].station] = b;
     }
 
     pub fn remove(self: *Buffer, station: u8) void {
@@ -502,6 +561,25 @@ const Buffer = struct {
             self.data[new_key] = self.data[old_key];
             self.keys[self.entries[new_key].station] = new_key;
         }
+    }
+
+    const DistanceContext = struct {
+        buffer: *Buffer,
+        center: math.Vec,
+
+        pub fn swap(self: @This(), a: usize, b: usize) void {
+            self.buffer.swapEntries(@intCast(a), @intCast(b));
+        }
+        pub fn lessThan(self: @This(), a: usize, b: usize) bool {
+            const a_len = length(self.buffer.entries[a].point - self.center);
+            const b_len = length(self.buffer.entries[b].point - self.center);
+            return a_len < b_len;
+        }
+    };
+
+    pub fn order(self: *Buffer, center: math.Vec) void {
+        const context: DistanceContext = .{ .buffer = self, .center = center };
+        std.sort.insertionContext(0, self.len, context);
     }
 };
 

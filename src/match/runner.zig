@@ -24,7 +24,7 @@ pub fn run(
     var station_points_buffer: [network.max_network]math.Vec = undefined;
     const station_points: []math.Vec = station_points_buffer[0..stations.stations.items.len];
     for (stations.stations.items, station_points) |station, *station_point| {
-        station_point.* = lma.pipeline.transform.gpsToXYZ(ToaSolver.Float, station.point()).build();
+        station_point.* = lma.pipeline.transform.gpsToXYZ(ToaSolver.Float, station.gpsLocation()).build();
     }
 
     // Verbose timing start total and per process
@@ -105,7 +105,7 @@ pub fn runProbe(
     var station_points_buffer: [network.max_network]math.Vec = undefined;
     const station_points: []math.Vec = station_points_buffer[0..stations.stations.items.len];
     for (stations.stations.items, station_points) |station, *station_point| {
-        station_point.* = lma.pipeline.transform.gpsToXYZ(ToaSolver.Float, station.point()).build();
+        station_point.* = lma.pipeline.transform.gpsToXYZ(ToaSolver.Float, station.gpsLocation()).build();
     }
 
     var info: Dispatch.probe.Info = .{

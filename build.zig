@@ -57,6 +57,7 @@ pub fn build(b: *std.Build) void {
     check_step.dependOn(opt.installArtifact(b, artifacts.executable.match));
     check_step.dependOn(opt.installArtifact(b, artifacts.executable.holes));
     check_step.dependOn(opt.installArtifact(b, artifacts.utilities.match_stats));
+    check_step.dependOn(opt.installArtifact(b, artifacts.utilities.probe_gen));
 
     // DOCS
     const install_docs = b.addInstallDirectory(.{
@@ -141,6 +142,7 @@ const Artifacts = struct {
     },
     utilities: struct {
         match_stats: *Step.Compile,
+        probe_gen: *Step.Compile,
     },
 
     fn createModule(b: *Build, visibility: bool, name: []const u8, options: Module.CreateOptions) *Module {
@@ -199,6 +201,13 @@ const Artifacts = struct {
             .match_stats = opt.addExecutable(b, "mstats", opt.modifyModule(b.createModule(.{
                 .root_source_file = b.path("src/utilities/match_stats.zig"),
                 .imports = &.{
+                    .{ .module = artifacts.library.nargs, .name = "nargs" },
+                },
+            }))),
+            .probe_gen = opt.addExecutable(b, "probegen", opt.modifyModule(b.createModule(.{
+                .root_source_file = b.path("src/utilities/probe_gen.zig"),
+                .imports = &.{
+                    .{ .module = artifacts.library.lma, .name = "lma" },
                     .{ .module = artifacts.library.nargs, .name = "nargs" },
                 },
             }))),

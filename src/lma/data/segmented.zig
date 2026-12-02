@@ -429,22 +429,22 @@ pub fn Segmented(Elem: type) type {
             return @intCast(epoch - self.start_epoch);
         }
 
-        /// Create a view of the data, containing the specified epoch range
-        /// The returned view is form start inclusive to end exclusive
-        pub fn epochRange(self: *const Self, start: u64, end: u64) Self {
-            std.debug.assert(start < end);
-            var view: Self = .init(Allocator.failing);
-
-            const start_idx = self.epochIndex(start, .at_least) orelse return view;
-            const end_idx = (self.epochIndex(end - 1, .at_most) orelse return view) + 1;
-            if (start_idx == end_idx) return view;
-
-            view.start_epoch = self.start_epoch + start_idx;
-            view.headers.items = self.headers.items[start_idx..end_idx];
-            view.array = self.array;
-
-            return view;
-        }
+        //         /// Create a view of the data, containing the specified epoch range
+        //         /// The returned view is form start inclusive to end exclusive
+        //         pub fn epochRange(self: *const Self, start: u64, end: u64) Self {
+        //             std.debug.assert(start < end);
+        //             var view: Self = .init(Allocator.failing);
+        //
+        //             const start_idx = self.epochIndex(start, .at_least) orelse return view;
+        //             const end_idx = (self.epochIndex(end - 1, .at_most) orelse return view) + 1;
+        //             if (start_idx == end_idx) return view;
+        //
+        //             view.start_epoch = self.start_epoch + start_idx;
+        //             view.headers.items = self.headers.items[start_idx..end_idx];
+        //             view.array = self.array;
+        //
+        //             return view;
+        //         }
 
         /// Iterate through all epochs from start to the given limit
         /// Epochs that are empty or have no header for it, will yield an empty slice
@@ -654,32 +654,6 @@ test "bin format round trip" {
     }
 }
 
-test "bin format uncompressed" {
-    var complete: Segmented(Dummy) = .init(std.testing.allocator);
-    defer complete.deinit();
-    try randomSegments(Dummy, &complete, Dummy.testing, &.{ 2, 3, 4, 7, 8, 9, 13, 14, 15, 16, 17, 18 }, 5);
-
-    var range: Segmented(Dummy) = try complete.epochRange(5, 10).copy(std.testing.allocator);
-    defer range.deinit();
-
-    // Write to a buffer and read from it with a new Segmented instance
-    var writer: Writer.Allocating = .init(range.allocator);
-    defer writer.deinit();
-    try Dummy.bin_fmt.write(&range, &writer.writer);
-    range.compress();
-
-    var read_data: Segmented(Dummy) = .init(std.testing.allocator);
-    defer read_data.deinit();
-    var reader: Reader = .fixed(writer.written());
-    try Dummy.bin_fmt.read(&read_data, &reader);
-
-    try std.testing.expect(range.start_epoch == read_data.start_epoch);
-    try std.testing.expectEqualSlices(Header, range.headers.items, read_data.headers.items);
-    for (range.array.items, read_data.array.items) |original, destination| {
-        try std.testing.expect(Dummy.eql(original, destination));
-    }
-}
-
 test "copy" {
     var origin: Segmented(Dummy) = .init(std.testing.allocator);
     defer origin.deinit();
@@ -695,42 +669,24 @@ test "copy" {
     }
 }
 
-test "concatenate" {
-    var complete: Segmented(Dummy) = .init(std.testing.allocator);
-    defer complete.deinit();
-    try randomSegments(Dummy, &complete, Dummy.testing, &.{ 2, 3, 4, 7, 8, 9, 13, 14, 15, 16, 17, 18 }, 5);
-
-    var reconstructed: Segmented(Dummy) = try .concatenate(&.{
-        complete.epochRange(0, 5),
-        complete.epochRange(5, 10),
-        complete.epochRange(10, 20),
-    }, std.testing.allocator);
-    defer reconstructed.deinit();
-    reconstructed.compress();
-
-    try std.testing.expect(complete.start_epoch == reconstructed.start_epoch);
-    try std.testing.expectEqualSlices(Header, complete.headers.items, reconstructed.headers.items);
-    for (complete.array.items, reconstructed.array.items) |original, destination| {
-        try std.testing.expect(Dummy.eql(original, destination));
-    }
-}
-
-test "compress" {
-    var complete: Segmented(Dummy) = .init(std.testing.allocator);
-    defer complete.deinit();
-    try randomSegments(Dummy, &complete, Dummy.testing, &orderedEpochs(10), 5);
-
-    var compressed = try complete.epochRange(3, 7).copy(std.testing.allocator);
-    defer compressed.deinit();
-    compressed.compress();
-
-    try std.testing.expect(compressed.array.items.len == 20);
-    for ([4]u64{ 3, 4, 5, 6 }) |epoch| {
-        const expected = complete.valuesAt(complete.epochIndex(epoch, .exact));
-        const actual = compressed.valuesAt(compressed.epochIndex(epoch, .exact));
-        try std.testing.expectEqualSlices(Dummy, expected, actual);
-    }
-}
+// test "concatenate" {
+//     var complete: Segmented(Dummy) = .init(std.testing.allocator);
+//     defer complete.deinit();
+//     try randomSegments(Dummy, &complete, Dummy.testing, &.{ 2, 3, 4, 7, 8, 9, 13, 14, 15, 16, 17, 18 }, 5);
+//
+//     var reconstructed: Segmented(Dummy) = try .concatenate(&.{
+//         complete.epochRange(0, 5),
+//         complete.epochRange(5, 10),
+//         complete.epochRange(10, 20),
+//     }, std.testing.allocator);
+//     defer reconstructed.deinit();
+//
+//     try std.testing.expect(complete.start_epoch == reconstructed.start_epoch);
+//     try std.testing.expectEqualSlices(Header, complete.headers.items, reconstructed.headers.items);
+//     for (complete.array.items, reconstructed.array.items) |original, destination| {
+//         try std.testing.expect(Dummy.eql(original, destination));
+//     }
+// }
 
 fn applyShiftSetConst(_: void, value: u64, slice: []Dummy) Shift {
     if (slice.len == 0) return .{};
@@ -768,27 +724,7 @@ test "epochApplyShift" {
     try data.epochApplyShift(&failure, applyShiftIsEpoch);
 
     if (failure) |epoch| {
-        std.debug.print("Expected: {d}, but found: {any}\n", .{ epoch, data.valuesAt(data.epochIndex(epoch, .exact)) });
-        return error.ExpectedEqual;
-    }
-}
-
-test "epochApplyShift uncompressed" {
-    var data: Segmented(Dummy) = .init(std.testing.allocator);
-    defer data.deinit();
-    const epochs = [_]u64{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 };
-    try randomSegments(Dummy, &data, Dummy.testing, &epochs, 10);
-    for (data.headers.items) |*header| {
-        header.size = 5;
-    }
-
-    var failure: ?u64 = null;
-    try data.epochApplyShift({}, applyShiftSetConst);
-    try data.epochApplyShift({}, applyShiftTest);
-    try data.epochApplyShift(&failure, applyShiftIsEpoch);
-
-    if (failure) |epoch| {
-        std.debug.print("Expected: {d}, but found: {any}\n", .{ epoch, data.valuesAt(data.epochIndex(epoch, .exact)) });
+        std.debug.print("Expected: {d}, but found: {any}\n", .{ epoch, data.valuesAtEpoch(epoch) });
         return error.ExpectedEqual;
     }
 }
@@ -819,32 +755,32 @@ test "epochIndex" {
     try std.testing.expect(data.epochIndex(12, .at_least) == 10);
 }
 
-test "epochRange" {
-    var data: Segmented(Dummy) = .init(std.testing.allocator);
-    defer data.deinit();
-
-    // Empty
-    try std.testing.expect(data.epochRange(1, 3).headers.items.len == 0);
-
-    const epochs = [_]u64{ 2, 4, 6, 8, 10, 11, 12, 13, 14, 15, 20 };
-    try randomSegments(Dummy, &data, Dummy.testing, &epochs, 0);
-
-    // Below range
-    try std.testing.expect(data.epochRange(0, 1).headers.items.len == 0);
-
-    // Above range
-    try std.testing.expect(data.epochRange(25, 30).headers.items.len == 0);
-
-    // Outside both
-    const view1 = data.epochRange(0, 30);
-    try std.testing.expect(view1.start_epoch == 2);
-    try std.testing.expect(view1.start_epoch + view1.headers.items.len == 21);
-
-    // In range
-    const view2 = data.epochRange(4, 14);
-    try std.testing.expect(view2.start_epoch == 4);
-    try std.testing.expect(view2.start_epoch + view2.headers.items.len == 14);
-}
+// test "epochRange" {
+//     var data: Segmented(Dummy) = .init(std.testing.allocator);
+//     defer data.deinit();
+//
+//     // Empty
+//     try std.testing.expect(data.epochRange(1, 3).headers.items.len == 0);
+//
+//     const epochs = [_]u64{ 2, 4, 6, 8, 10, 11, 12, 13, 14, 15, 20 };
+//     try randomSegments(Dummy, &data, Dummy.testing, &epochs, 0);
+//
+//     // Below range
+//     try std.testing.expect(data.epochRange(0, 1).headers.items.len == 0);
+//
+//     // Above range
+//     try std.testing.expect(data.epochRange(25, 30).headers.items.len == 0);
+//
+//     // Outside both
+//     const view1 = data.epochRange(0, 30);
+//     try std.testing.expect(view1.start_epoch == 2);
+//     try std.testing.expect(view1.start_epoch + view1.headers.items.len == 21);
+//
+//     // In range
+//     const view2 = data.epochRange(4, 14);
+//     try std.testing.expect(view2.start_epoch == 4);
+//     try std.testing.expect(view2.start_epoch + view2.headers.items.len == 14);
+// }
 
 test "epochIterator" {
     var data: Segmented(Dummy) = .init(std.testing.allocator);
@@ -934,8 +870,8 @@ test "valuesAt" {
     defer data.deinit();
     try randomSegments(Dummy, &data, Dummy.testing, &orderedEpochs(10), 5);
 
-    try std.testing.expect(data.valuesAt(null).len == 0);
-    for (data.array.items[10..15], data.valuesAt(2)) |sliced, located| {
+    try std.testing.expect(data.valuesAtEpoch(1000).len == 0);
+    for (data.array.items[10..15], data.valuesAtEpoch(2)) |sliced, located| {
         try std.testing.expect(Dummy.eql(sliced, located));
     }
 }

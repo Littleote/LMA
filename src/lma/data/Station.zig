@@ -34,7 +34,7 @@ pub fn letterToId(station_letter: u8) Id {
     return @fromBackingInt(std.ascii.toUpper(station_letter) -| 0x40);
 }
 
-pub fn point(self: *const Station) lma.math(f64).ElemVec {
+pub fn gpsLocation(self: *const Station) lma.math(f64).ElemVec {
     return .{ .elems = .{ self.latitude, self.longitude, self.altitude, 0 } };
 }
 

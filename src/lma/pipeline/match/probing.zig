@@ -199,19 +199,20 @@ pub const dat = struct {
 
     pub fn write(list: *List, w: *std.Io.Writer) std.Io.Writer.Error!void {
         for (list.entries.items) |entry| {
-            try w.print("{d},{d:.2},{d},{d},{d}", .{
+            try w.print("{d},{d:.1},{d},{d},{d}", .{
                 entry.epoch,
-                lma.nano.fromNano(f64, entry.nanosecond) / std.time.ns_per_s,
+                lma.nano.fromNano(f64, entry.nanosecond) * std.time.ns_per_s,
                 entry.latitude,
                 entry.longitude,
                 entry.altitude,
             });
-            for (entry.emissions.getConst(SignalId, list.signal_ids)) |signal_id| {
-                const sep = if (signal_id.offset == 0) ',' else ' ';
-                try w.print("{c}{d}:{d}", .{ sep, signal_id.station, signal_id.index });
+            for (entry.emissions.getConst(SignalId, list.signal_ids.items)) |signal_id| {
+                const sep: u8 = if (signal_id.offset == 0) ',' else ' ';
+                try w.print("{c}{d}:{d}:{d}", .{ sep, signal_id.station, signal_id.time.toEpoch(), signal_id.index });
             }
             try w.writeByte('\n');
         }
+        try w.flush();
     }
 };
 
@@ -293,6 +294,10 @@ pub const SignalId = extern struct {
                 .minute = @intCast(@mod(epoch / 60, 60)),
                 .second = @intCast(@mod(epoch, 60)),
             };
+        }
+
+        pub fn toEpoch(self: SubEpoch) u64 {
+            return 60 * @as(u64, self.minute) + self.second;
         }
 
         pub fn eql(a: SubEpoch, b: SubEpoch) bool {

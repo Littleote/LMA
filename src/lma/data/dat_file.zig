@@ -612,53 +612,52 @@ pub const output = struct {
         points: *Point.List,
         r: *Reader,
     ) ParseError!void {
-        innerRead(points, r) catch |err| return switch (err) {
-            else => |new_err| new_err,
-            error.StreamTooLong => error.BadFile,
-        };
-    }
-
-    fn innerRead(
-        points: *Point.List,
-        r: *Reader,
-    ) (error{StreamTooLong} || ParseError)!void {
         var start_time: ?u64 = null;
         var header_count: ?u32 = null;
         var values_count: ?u32 = null;
         var station_count: ?usize = null;
 
         // Advance to data section
-        while (try r.takeDelimiter('\n')) |line| {
-            if (std.mem.startsWith(u8, line, "Number of seconds")) {
-                @branchHint(.unpredictable);
-                header_count = std.fmt.parseInt(u32, line[28..], 10) catch return error.InvalidHeader;
-            } else if (std.mem.startsWith(u8, line, "Number of stations")) {
-                @branchHint(.unpredictable);
-                station_count = std.fmt.parseInt(usize, line[20..], 10) catch return error.InvalidHeader;
-            } else if (std.mem.startsWith(u8, line, "Data start time")) {
-                @branchHint(.unpredictable);
-                const time = line[line.len - 8 ..];
-                const hour = std.fmt.parseInt(u64, time[0..2], 10) catch return error.InvalidHeader;
-                const minute = std.fmt.parseInt(u64, time[3..5], 10) catch return error.InvalidHeader;
-                const second = std.fmt.parseInt(u64, time[6..8], 10) catch return error.InvalidHeader;
-                start_time = (hour * 60 + minute) * 60 + second;
-            } else if (std.mem.startsWith(u8, line, "Station information")) {
-                @branchHint(.unpredictable);
-                if (station_count) |count| for (0..count) |_| {
-                    _ = try r.takeDelimiter('\n');
-                };
-            } else if (std.mem.startsWith(u8, line, "Number of events")) {
-                @branchHint(.unpredictable);
-                values_count = std.fmt.parseInt(u32, line[18..], 10) catch return error.InvalidHeader;
-            } else if (std.mem.startsWith(u8, line, "*** data ***")) {
-                @branchHint(.unpredictable);
-                break;
-            }
-        } else {
-            @branchHint(.unlikely);
-            log.err("Missing data section", .{});
-            return error.BadFile;
-        }
+        while (true) switch (try Line.take(r)) {
+            .empty => {
+                @branchHint(.unlikely);
+                log.err("Missing data section", .{});
+                return error.BadFile;
+            },
+            .too_long => {
+                var head: [30]u8 = @splat('.');
+                const text = head[0 .. try Line.peekHead(r, head[0..20]) + 3];
+                log.info("Line {q} is too long.", .{text});
+                try Line.discard(r);
+            },
+            .line => |line| {
+                if (std.mem.startsWith(u8, line, "Number of seconds")) {
+                    @branchHint(.unpredictable);
+                    header_count = std.fmt.parseInt(u32, line[28..], 10) catch return error.InvalidHeader;
+                } else if (std.mem.startsWith(u8, line, "Number of stations")) {
+                    @branchHint(.unpredictable);
+                    station_count = std.fmt.parseInt(usize, line[20..], 10) catch return error.InvalidHeader;
+                } else if (std.mem.startsWith(u8, line, "Data start time")) {
+                    @branchHint(.unpredictable);
+                    const time = line[line.len - 8 ..];
+                    const hour = std.fmt.parseInt(u64, time[0..2], 10) catch return error.InvalidHeader;
+                    const minute = std.fmt.parseInt(u64, time[3..5], 10) catch return error.InvalidHeader;
+                    const second = std.fmt.parseInt(u64, time[6..8], 10) catch return error.InvalidHeader;
+                    start_time = (hour * 60 + minute) * 60 + second;
+                } else if (std.mem.startsWith(u8, line, "Station information")) {
+                    @branchHint(.unpredictable);
+                    if (station_count) |count| for (0..count) |_| {
+                        try Line.discard(r);
+                    };
+                } else if (std.mem.startsWith(u8, line, "Number of events")) {
+                    @branchHint(.unpredictable);
+                    values_count = std.fmt.parseInt(u32, line[18..], 10) catch return error.InvalidHeader;
+                } else if (std.mem.startsWith(u8, line, "*** data ***")) {
+                    @branchHint(.unpredictable);
+                    break;
+                }
+            },
+        };
 
         var missing = false;
         if (start_time == null) {
@@ -690,20 +689,31 @@ pub const output = struct {
         start_epoch: u64,
         headers: u32,
         entries: u32,
-    ) (error{StreamTooLong} || ParseError)!void {
-        while (try r.takeDelimiter('\n')) |line| {
-            if (std.mem.startsWith(u8, line, "*** data ***")) {
-                @branchHint(.unpredictable);
-                break;
-            }
-        } else {
-            @branchHint(.unlikely);
-            log.err("Missing data section", .{});
-            return error.BadFile;
-        }
+    ) ParseError!void {
+
+        // Advance to data section
+        while (true) switch (try Line.take(r)) {
+            .empty => {
+                @branchHint(.unlikely);
+                log.err("Missing data section", .{});
+                return error.BadFile;
+            },
+            .too_long => {
+                var head: [30]u8 = @splat('.');
+                const text = head[0 .. try Line.peekHead(r, head[0..20]) + 3];
+                log.info("Line {q} is too long.", .{text});
+                try Line.discard(r);
+            },
+            .line => |line| {
+                if (std.mem.startsWith(u8, line, "*** data ***")) {
+                    @branchHint(.unpredictable);
+                    break;
+                }
+            },
+        };
+
         parsePoints(points, r, start_epoch, headers, entries) catch |e| return switch (e) {
             else => |err| err,
-            error.StreamTooLong => error.BadFile,
         };
     }
 
@@ -713,7 +723,7 @@ pub const output = struct {
         start_epoch: u64,
         headers: u32,
         entries: u32,
-    ) (error{StreamTooLong} || ParseError)!void {
+    ) ParseError!void {
         points.start_epoch = start_epoch;
         if (headers == 0 or entries == 0) return;
 
@@ -731,47 +741,59 @@ pub const output = struct {
         var head: data.segmented.Header = .init(0, 0);
         defer if (head.size != 0) points.headers.appendAssumeCapacity(head);
 
-        while (try r.takeDelimiter('\n')) |line| {
-            if (!std.mem.eql(u8, &epoch, line[0..5])) advance: {
-                // TODO guarantee at least 5 characters
-                @memcpy(&epoch, line[0..5]);
-                const current_epoch = points.start_epoch + points.headers.items.len;
-                const next_epoch = try parseEpoch(&epoch);
-                if (current_epoch == next_epoch) break :advance;
-                points.headers.appendAssumeCapacity(head);
-                head = .init(@intCast(points.array.items.len), 0);
+        // Advance to data section
+        while (true) switch (try Line.take(r)) {
+            .empty => {
+                return;
+            },
+            .too_long => {
+                var row_head: [30]u8 = @splat('.');
+                const text = row_head[0 .. try Line.peekHead(r, row_head[0..20]) + 3];
+                log.warn("Line {q} is too long.", .{text});
+                try Line.discard(r);
+            },
+            .line => |line| {
+                if (!std.mem.eql(u8, &epoch, line[0..5])) advance: {
+                    // TODO guarantee at least 5 characters
+                    @memcpy(&epoch, line[0..5]);
+                    const current_epoch = points.start_epoch + points.headers.items.len;
+                    const next_epoch = try parseEpoch(&epoch);
+                    if (current_epoch == next_epoch) break :advance;
+                    points.headers.appendAssumeCapacity(head);
+                    head = .init(@intCast(points.array.items.len), 0);
 
-                if (next_epoch < current_epoch) {
-                    @branchHint(.cold);
-                    // Allow only for the first entry in the file
-                    if (points.array.items.len == 0 and next_epoch + 1 == current_epoch) {
-                        points.headers.clearRetainingCapacity();
-                        points.start_epoch -= 1;
-                        break :advance;
+                    if (next_epoch < current_epoch) {
+                        @branchHint(.cold);
+                        // Allow only for the first entry in the file
+                        if (points.array.items.len == 0 and next_epoch + 1 == current_epoch) {
+                            points.headers.clearRetainingCapacity();
+                            points.start_epoch -= 1;
+                            break :advance;
+                        }
+                        log.err("Entries out of order. Value at {d}.XXX followed by {d}.XXX", .{ current_epoch, next_epoch });
+                        return error.BadFile;
+                    } else if (start_epoch + headers <= next_epoch) {
+                        @branchHint(.cold);
+                        log.err("Entries too late. Expected values before {d}.000 but found {d}.XXX", .{ start_second + headers, next_epoch });
+                        return error.BadFile;
                     }
-                    log.err("Entries out of order. Value at {d}.XXX followed by {d}.XXX", .{ current_epoch, next_epoch });
-                    return error.BadFile;
-                } else if (start_epoch + headers <= next_epoch) {
-                    @branchHint(.cold);
-                    log.err("Entries too late. Expected values before {d}.000 but found {d}.XXX", .{ start_second + headers, next_epoch });
-                    return error.BadFile;
+
+                    points.headers.appendNTimesAssumeCapacity(head, @intCast(next_epoch - current_epoch - 1));
                 }
+                const current_value = points.array.addOneAssumeCapacity();
 
-                points.headers.appendNTimesAssumeCapacity(head, @intCast(next_epoch - current_epoch - 1));
-            }
-            const current_value = points.array.addOneAssumeCapacity();
+                var it = std.mem.tokenizeScalar(u8, line, ' ');
 
-            var it = std.mem.tokenizeScalar(u8, line, ' ');
-
-            current_value.nanosecond = 4 * try getInt(u32, it.next(), -9, 10);
-            current_value.latitude = try getFloat(f32, it.next());
-            current_value.longitude = try getFloat(f32, it.next());
-            current_value.altitude = try getFloat(f32, it.next());
-            current_value.measure_error = try getFloat(f16, it.next());
-            current_value.dBW = try getFloat(f16, it.next());
-            current_value.station_mask = try getInt(u32, it.next(), 2, 16);
-            head.size += 1;
-        } else return;
+                current_value.nanosecond = 4 * try getInt(u32, it.next(), -9, 10);
+                current_value.latitude = try getFloat(f32, it.next());
+                current_value.longitude = try getFloat(f32, it.next());
+                current_value.altitude = try getFloat(f32, it.next());
+                current_value.measure_error = try getFloat(f16, it.next());
+                current_value.dBW = try getFloat(f16, it.next());
+                current_value.station_mask = try getInt(u32, it.next(), 2, 16);
+                head.size += 1;
+            },
+        };
         comptime unreachable;
     }
 
@@ -998,6 +1020,42 @@ pub const output = struct {
             return error.BadFile;
         };
     }
+
+    /// Helper functions to parse a line
+    /// TODO: Move to `lma.file`
+    const Line = union(enum) {
+        line: []const u8,
+        empty: void,
+        too_long: void,
+
+        fn take(r: *Reader) error{ReadFailed}!Line {
+            std.debug.assert(r.buffer.len > 20);
+            const result = r.takeDelimiter('\n') catch |e| switch (e) {
+                error.ReadFailed => |err| return err,
+                error.StreamTooLong => return .too_long,
+            };
+            return if (result) |line| .{ .line = line } else .empty;
+        }
+
+        fn peekHead(r: *Reader, buffer: []u8) error{ReadFailed}!usize {
+            const buffered = r.peek(buffer.len) catch |e| blk: switch (e) {
+                error.ReadFailed => |err| return err,
+                error.EndOfStream => {
+                    const buffered = r.buffered();
+                    break :blk buffered[0..@min(buffer.len, buffered.len)];
+                },
+            };
+            @memcpy(buffer[0..buffered.len], buffered);
+            return buffered.len;
+        }
+
+        fn discard(r: *Reader) error{ReadFailed}!void {
+            _ = r.discardDelimiterInclusive('\n') catch |e2| switch (e2) {
+                error.ReadFailed => |err| return err,
+                error.EndOfStream => {},
+            };
+        }
+    };
 
     /// Helper function to parse an epoch value padded with spaces at the start
     fn parseEpoch(bytes: []const u8) error{InvalidValue}!usize {
